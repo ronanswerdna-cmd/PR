@@ -2,7 +2,7 @@ package com.example.domain
 
 enum class SiteTarget(val baseUrl: String, val label: String) {
     PR_SOCIAL("https://pr.social", "PR.SOCIAL"),
-    INSTAGRAM("https://www.instagram.com", "Instagram")
+    INSTAGRAM("https://www.instagram.com/accounts/login/", "Instagram")
 }
 
 enum class TaskMode(val code: String, val label: String) {
@@ -13,9 +13,32 @@ enum class TaskMode(val code: String, val label: String) {
 
 enum class AppTab(val index: Int, val label: String) {
     BROWSER(0, "Navigateur"),
-    SCRIPTS(1, "Scripts"),
-    CONSOLE(2, "Console")
+    UPDATES(1, "Mises à jour")
 }
+
+data class LicenseStatus(
+    val isValid: Boolean = false,
+    val code: String = "",
+    val expiresAt: String = "",
+    val daysLeft: Int = 0,
+    val message: String = ""
+)
+
+data class AppAnnouncement(
+    val id: String,
+    val title: String,
+    val message: String,
+    val versionName: String,
+    val apkDownloadUrl: String?,
+    val isMandatory: Boolean,
+    val createdAt: String
+)
+
+data class AppFeedPayload(
+    val announcements: List<AppAnnouncement> = emptyList(),
+    val contactLabel: String = "Contacter Crypto MG pour obtenir une clé",
+    val contactUrl: String = "https://t.me"
+)
 
 enum class BotPhase(val label: String) {
     IDLE("En veille"),
