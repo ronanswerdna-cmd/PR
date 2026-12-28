@@ -53,6 +53,7 @@ class RestrictedWebViewFactory(
     fun getOrCreate(target: SiteTarget): KeepAliveWebView {
         return webViews.getOrPut(target) {
             KeepAliveWebView(appContext).apply {
+                val webView = this
                 val config = repository.preferences.config.value
                 applySoftwareRendering(config.useSoftwareRendering)
 
@@ -71,7 +72,7 @@ class RestrictedWebViewFactory(
 
                 CookieManager.getInstance().apply {
                     setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(this@apply, true)
+                    setAcceptThirdPartyCookies(webView, true)
                 }
 
                 addJavascriptInterface(PRBrowserJsBridge(target, repository), "PRBrowserJsBridge")
