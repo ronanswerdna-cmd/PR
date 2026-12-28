@@ -90,7 +90,7 @@ object DomainWhitelist {
             SiteTarget.INSTAGRAM -> {
                 igSessionKeys.all { key ->
                     val value = parsed[key]
-                    !value.isNullOrBlank() && value != "deleted" && value != """"
+                    !value.isNullOrBlank() && value != "deleted" && value != "\"\""
                 }
             }
             SiteTarget.PR_SOCIAL -> {
