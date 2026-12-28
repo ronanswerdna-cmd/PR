@@ -4,10 +4,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 
-private val ObsidianColorScheme = darkColorScheme(
-    primary = EmeraldPrimary,
-    onPrimary = ObsidianBg,
-    secondary = EmeraldDim,
+private val PRSocialColorScheme = darkColorScheme(
+    primary = PrOrangePrimary,
+    onPrimary = Color(0xFF0B0D12),
+    secondary = PrOrangeAccent,
     onSecondary = TextPrimary,
     error = BlockedRose,
     onError = TextPrimary,
@@ -23,7 +23,7 @@ private val ObsidianColorScheme = darkColorScheme(
 @Composable
 fun PRWorkTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = ObsidianColorScheme,
+        colorScheme = PRSocialColorScheme,
         typography = PRWorkTypography,
         content = content
     )
