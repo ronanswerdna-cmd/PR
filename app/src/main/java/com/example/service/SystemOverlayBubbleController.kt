@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -24,6 +26,10 @@ class SystemOverlayBubbleController(
     private var rootView: LinearLayout? = null
     private var menuView: LinearLayout? = null
     private var bubbleText: TextView? = null
+    private var headerStatusText: TextView? = null
+    private var statsSummaryText: TextView? = null
+    private var detailMessageText: TextView? = null
+    private var toggleButtonText: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
 
@@ -34,12 +40,13 @@ class SystemOverlayBubbleController(
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.TOP
         }
 
         val bubble = TextView(context).apply {
             text = "PW"
             textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#090B10"))
             gravity = Gravity.CENTER
             setPadding(24, 24, 24, 24)
@@ -51,22 +58,56 @@ class SystemOverlayBubbleController(
         }
         bubbleText = bubble
 
+        // Panneau détaillé de résumé dans la bulle
         val menu = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(16, 10, 16, 10)
+            setPadding(24, 20, 24, 20)
             background = GradientDrawable().apply {
-                cornerRadius = 32f
+                cornerRadius = 28f
                 setColor(Color.parseColor("#10141D"))
                 setStroke(2, Color.parseColor("#1E2534"))
             }
         }
         menuView = menu
 
-        val toggleBtn = buildActionButton("Start / Stop") {
-            onToggleRun()
-            toggleMenu()
+        val header = TextView(context).apply {
+            text = "PR Work · En veille"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#10B981"))
+            setPadding(0, 0, 0, 6)
         }
+        headerStatusText = header
+
+        val stats = TextView(context).apply {
+            text = "Cycle : 0/50 · Solde : --"
+            textSize = 12f
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setPadding(0, 0, 0, 4)
+        }
+        statsSummaryText = stats
+
+        val detail = TextView(context).apply {
+            text = "Appuyez sur Démarrer pour lancer le bot"
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 14)
+        }
+        detailMessageText = detail
+
+        val actionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val toggleBtn = buildActionButton("Démarrer", primary = true) {
+            onToggleRun()
+        }
+        toggleButtonText = toggleBtn
+
         val browserBtn = buildActionButton("Nav") {
             onNavigateTab(AppTab.BROWSER)
             toggleMenu()
@@ -79,10 +120,16 @@ class SystemOverlayBubbleController(
             onNavigateTab(AppTab.CONSOLE)
             toggleMenu()
         }
-        menu.addView(toggleBtn)
-        menu.addView(browserBtn)
-        menu.addView(scriptsBtn)
-        menu.addView(consoleBtn)
+
+        actionsRow.addView(toggleBtn)
+        actionsRow.addView(browserBtn)
+        actionsRow.addView(scriptsBtn)
+        actionsRow.addView(consoleBtn)
+
+        menu.addView(header)
+        menu.addView(stats)
+        menu.addView(detail)
+        menu.addView(actionsRow)
 
         container.addView(bubble)
         container.addView(menu)
@@ -96,7 +143,7 @@ class SystemOverlayBubbleController(
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 24
-            y = 280
+            y = 220
         }
         params = layoutParams
 
@@ -136,13 +183,48 @@ class SystemOverlayBubbleController(
     }
 
     fun updateState(isRunning: Boolean, batchCount: Int) {
-        bubbleText?.post {
-            bubbleText?.text = if (isRunning) "$batchCount" else "PW"
+        updateSummary(
+            isRunning = isRunning,
+            phaseLabel = if (isRunning) "Bot actif" else "En veille",
+            batchCompleted = batchCount,
+            batchLimit = 50,
+            balanceText = null,
+            detailMessage = null
+        )
+    }
+
+    fun updateSummary(
+        isRunning: Boolean,
+        phaseLabel: String,
+        batchCompleted: Int,
+        batchLimit: Int,
+        balanceText: String?,
+        detailMessage: String?
+    ) {
+        rootView?.post {
+            bubbleText?.text = if (isRunning) "$batchCompleted" else "PW"
             (bubbleText?.background as? GradientDrawable)?.setColor(
                 Color.parseColor(if (isRunning) "#10B981" else "#1E2534")
             )
             bubbleText?.setTextColor(
                 Color.parseColor(if (isRunning) "#090B10" else "#F1F5F9")
+            )
+
+            headerStatusText?.text = "PR Work · $phaseLabel"
+            headerStatusText?.setTextColor(
+                Color.parseColor(if (isRunning) "#10B981" else "#94A3B8")
+            )
+
+            val solde = balanceText ?: "--"
+            statsSummaryText?.text = "Cycle : $batchCompleted/$batchLimit · Solde : $solde"
+
+            if (!detailMessage.isNullOrBlank()) {
+                detailMessageText?.text = detailMessage
+            }
+
+            toggleButtonText?.text = if (isRunning) "Arrêter" else "Démarrer"
+            (toggleButtonText?.background as? GradientDrawable)?.setColor(
+                Color.parseColor(if (isRunning) "#F43F5E" else "#10B981")
             )
         }
     }
@@ -152,12 +234,24 @@ class SystemOverlayBubbleController(
         menuView?.visibility = if (expanded) View.VISIBLE else View.GONE
     }
 
-    private fun buildActionButton(label: String, onClick: () -> Unit): TextView {
+    private fun buildActionButton(label: String, primary: Boolean = false, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 12f
-            setTextColor(Color.parseColor("#F1F5F9"))
-            setPadding(18, 12, 18, 12)
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(if (primary) "#090B10" else "#F1F5F9"))
+            setPadding(18, 10, 18, 10)
+            background = GradientDrawable().apply {
+                cornerRadius = 14f
+                setColor(Color.parseColor(if (primary) "#10B981" else "#1E2534"))
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 10
+            }
+            layoutParams = lp
             setOnClickListener { onClick() }
         }
     }
@@ -169,5 +263,9 @@ class SystemOverlayBubbleController(
         rootView = null
         menuView = null
         bubbleText = null
+        headerStatusText = null
+        statsSummaryText = null
+        detailMessageText = null
+        toggleButtonText = null
     }
 }
