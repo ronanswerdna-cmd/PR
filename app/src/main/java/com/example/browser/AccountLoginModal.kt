@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,13 +25,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.view.ViewGroup
 import com.example.domain.DomainWhitelist
 import com.example.domain.SiteTarget
 import com.example.ui.theme.EmeraldPrimary
@@ -54,9 +54,18 @@ fun AccountLoginModal(
     var currentUrl by remember { mutableStateOf(target.baseUrl) }
 
     val loginWebView = remember(target) {
-        factory.createIsolatedLoginWebView(context, target) { resolvedUrl ->
+        factory.createIsolatedLoginWebView(context, target, onRendererGone = onDismiss) { resolvedUrl ->
             currentUrl = resolvedUrl
             detected = true
+        }
+    }
+
+    DisposableEffect(loginWebView) {
+        onDispose {
+            CookieManager.getInstance().flush()
+            loginWebView.stopLoading()
+            (loginWebView.parent as? ViewGroup)?.removeView(loginWebView)
+            loginWebView.destroy()
         }
     }
 
@@ -80,8 +89,8 @@ fun AccountLoginModal(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(12.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(ObsidianSurface)
+                // Pas de clip() autour du WebView : fond arrondi uniquement
+                .background(ObsidianSurface, RoundedCornerShape(16.dp))
         ) {
             Row(
                 modifier = Modifier
@@ -148,5 +157,4 @@ fun AccountLoginModal(
             }
         }
     }
-    Spacer(modifier = Modifier.height(0.dp))
 }
