@@ -6,7 +6,7 @@ import androidx.compose.runtime.Composable
 
 private val PRSocialColorScheme = darkColorScheme(
     primary = PrOrangePrimary,
-    onPrimary = Color(0xFF0B0D12),
+    onPrimary = ObsidianBg,
     secondary = PrOrangeAccent,
     onSecondary = TextPrimary,
     error = BlockedRose,
