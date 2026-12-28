@@ -61,8 +61,16 @@ class AutoRunnerForegroundService : Service() {
 
         serviceScope.launch {
             app.engine.snapshot.collectLatest { state ->
+                val limit = app.repository.preferences.config.value.batchTaskLimit
                 updateNotification(state.phase.label, state.currentMessage)
-                overlayController?.updateState(state.isRunning, state.batchCompleted)
+                overlayController?.updateSummary(
+                    isRunning = state.isRunning,
+                    phaseLabel = state.phase.label,
+                    batchCompleted = state.batchCompleted,
+                    batchLimit = limit,
+                    balanceText = state.stats.formattedBalance,
+                    detailMessage = state.currentMessage
+                )
             }
         }
     }
