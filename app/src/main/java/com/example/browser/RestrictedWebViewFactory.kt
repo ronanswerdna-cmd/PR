@@ -2,11 +2,15 @@ package com.example.browser
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
-import android.net.Uri
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -54,15 +58,25 @@ class RestrictedWebViewFactory(
     fun getOrCreate(target: SiteTarget): KeepAliveWebView {
         return webViews.getOrPut(target) {
             KeepAliveWebView(appContext).apply {
-                val webView = this
                 val config = repository.preferences.config.value
                 applySoftwareRendering(config.useSoftwareRendering)
 
-                configureCommonSettings(webView)
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    loadWithOverviewMode = true
+                    useWideViewPort = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    mediaPlaybackRequiresUserGesture = true
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    userAgentString = sanitizeWebViewUserAgent(userAgentString)
+                    setSupportMultipleWindows(false)
+                }
 
                 CookieManager.getInstance().apply {
                     setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(webView, true)
+                    setAcceptThirdPartyCookies(this@apply, true)
                 }
 
                 addJavascriptInterface(PRBrowserJsBridge(target, repository), "PRBrowserJsBridge")
@@ -70,22 +84,45 @@ class RestrictedWebViewFactory(
                 webChromeClient = WebChromeClient()
                 webViewClient = object : WebViewClient() {
 
+                    // view.url est interdit hors du thread UI : on mémorise l'URL ici
+                    @Volatile private var currentPageUrl: String? = null
+
+                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        currentPageUrl = url
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                        super.doUpdateVisitedHistory(view, url, isReload)
+                        currentPageUrl = url
+                    }
+
                     override fun shouldOverrideUrlLoading(
                         view: WebView,
                         request: WebResourceRequest
                     ): Boolean {
-                        if (!request.isForMainFrame) return false
-                        val rawUrl = request.url?.toString() ?: return false
-                        return handleNavigation(view, rawUrl, logBlocked = true)
+                        val rawUrl = request.url?.toString() ?: return true
+                        val resolved = DomainWhitelist.resolveExternalIntentToHttps(rawUrl)
+                        if (resolved == null) {
+                            val host = request.url?.host ?: rawUrl.take(48)
+                            repository.recordBlockedDomain(host, "redirection_externe_bloquee")
+                            repository.log(LogLevel.WARN, "WebView", "Redirection externe bloquée : $host")
+                            return true
+                        }
+                        if (resolved != rawUrl) {
+                            repository.log(LogLevel.INFO, "WebView", "Conversion lien externe vers HTTPS interne")
+                            view.loadUrl(resolved)
+                            return true
+                        }
+                        return false
                     }
 
                     override fun shouldInterceptRequest(
                         view: WebView,
                         request: WebResourceRequest
                     ): WebResourceResponse? {
-                        val pageUrl = runCatching { view.url }.getOrNull()
                         val dataSaver = repository.preferences.config.value.dataSaverEnabled
-                        val decision = dataSaverPolicy.evaluate(request, pageUrl, dataSaver)
+                        val decision = dataSaverPolicy.evaluate(request, currentPageUrl, dataSaver)
                         if (decision.blocked) {
                             val host = request.url?.host ?: "inconnu"
                             repository.recordBlockedDomain(host, decision.reason ?: "eco_data")
@@ -103,7 +140,6 @@ class RestrictedWebViewFactory(
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         super.onPageFinished(view, url)
-                        CookieManager.getInstance().flush()
                         loadWaiters.remove(target)?.complete(Unit)
                         val cookies = CookieManager.getInstance().getCookie(url ?: target.baseUrl)
                         if (DomainWhitelist.detectSessionFromCookies(target, cookies, url)) {
@@ -112,73 +148,11 @@ class RestrictedWebViewFactory(
                     }
                 }
 
-                val initialUrl = if (target == SiteTarget.INSTAGRAM) {
-                    "https://www.instagram.com/accounts/login/"
-                } else {
-                    target.baseUrl
-                }
-                loadUrl(initialUrl)
+                loadUrl(target.baseUrl)
             }
         }
     }
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun configureCommonSettings(webView: WebView) {
-        webView.setBackgroundColor(Color.WHITE)
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            allowContentAccess = true
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            builtInZoomControls = true
-            displayZoomControls = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            mediaPlaybackRequiresUserGesture = false
-            cacheMode = WebSettings.LOAD_DEFAULT
-            userAgentString = sanitizeWebViewUserAgent(userAgentString)
-            setSupportMultipleWindows(false)
-            javaScriptCanOpenWindowsAutomatically = false
-        }
-    }
 
-    private fun handleNavigation(view: WebView, rawUrl: String, logBlocked: Boolean): Boolean {
-        val trimmed = rawUrl.trim()
-        val lower = trimmed.lowercase()
-
-        if (lower.startsWith("about:") || lower.startsWith("javascript:") || lower.startsWith("blob:") || lower.startsWith("data:")) {
-            return false
-        }
-
-        if (lower.startsWith("intent://") || lower.startsWith("instagram://")) {
-            val resolved = DomainWhitelist.resolveExternalIntentToHttps(trimmed)
-                ?: "https://www.instagram.com/accounts/login/"
-            view.loadUrl(resolved)
-            return true
-        }
-
-        if (lower.contains("instagram.com/accounts/login") && lower.contains("mtn")) {
-            view.loadUrl("https://www.instagram.com/accounts/login/")
-            return true
-        }
-
-        val resolved = DomainWhitelist.resolveExternalIntentToHttps(trimmed)
-        if (resolved == null) {
-            val host = runCatching { Uri.parse(trimmed).host }.getOrNull() ?: trimmed.take(48)
-            if (logBlocked) {
-                repository.recordBlockedDomain(host, "redirection_externe_bloquee")
-                repository.log(LogLevel.WARN, "WebView", "Redirection externe bloquée : $host")
-            }
-            return true
-        }
-
-        if (resolved != trimmed) {
-            view.loadUrl(resolved)
-            return true
-        }
-
-        return false
-    }
     fun applySoftwareRenderingToAll(enabled: Boolean) {
         webViews.values.forEach { it.applySoftwareRendering(enabled) }
     }
@@ -221,56 +195,132 @@ class RestrictedWebViewFactory(
     }
 
     fun sanitizeWebViewUserAgent(rawUa: String): String {
-        val cleaned = rawUa
+        return rawUa
             .replace("; wv", "")
             .replace(Regex("Version/\\d+\\.\\d+\\s*"), "")
             .replace(Regex("\\s{2,}"), " ")
             .trim()
-        return cleaned.ifBlank {
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-        }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     fun createIsolatedLoginWebView(
         context: Context,
         target: SiteTarget,
+        onRendererGone: () -> Unit = {},
         onSessionDetected: (String) -> Unit
     ): WebView {
+        val isInstagram = target.baseUrl.contains("instagram.com")
+        val startUrl = if (isInstagram) INSTAGRAM_LOGIN_URL else target.baseUrl
+
+        // Inspection via chrome://inspect, uniquement en build debug
+        if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
         return WebView(context).apply {
-            val loginWebView = this
-            configureCommonSettings(loginWebView)
+            // Correctif principal : sans ceci, AndroidView attribue WRAP_CONTENT et
+            // Chromium peut calculer une hauteur CSS nulle (page React blanche).
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.setSupportMultipleWindows(false)
+            settings.userAgentString = sanitizeWebViewUserAgent(settings.userAgentString)
+
             CookieManager.getInstance().setAcceptCookie(true)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(loginWebView, true)
-            webChromeClient = WebChromeClient()
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                    if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        repository.log(LogLevel.WARN, "LoginJS", message.message().take(300))
+                    }
+                    return false
+                }
+            }
+
             webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String?) {
-                    super.onPageFinished(view, url)
-                    CookieManager.getInstance().flush()
-                    val cookies = CookieManager.getInstance().getCookie(url ?: target.baseUrl)
-                    if (DomainWhitelist.detectSessionFromCookies(target, cookies, url)) {
-                        onSessionDetected(url ?: target.baseUrl)
+                private fun checkSession(url: String?) {
+                    val current = url ?: target.baseUrl
+                    val cookies = CookieManager.getInstance().getCookie(current)
+                    if (DomainWhitelist.detectSessionFromCookies(target, cookies, current)) {
+                        onSessionDetected(current)
                     }
                 }
 
+                override fun onPageFinished(view: WebView, url: String?) {
+                    super.onPageFinished(view, url)
+                    checkSession(url)
+                }
+
+                // Navigations SPA (history.pushState) : pas de onPageFinished
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    checkSession(url)
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val uri = request.url ?: return true
+                    // intent://, instagram://, market:// et http sont ignorés
+                    if (!"https".equals(uri.scheme, ignoreCase = true)) {
+                        repository.log(LogLevel.INFO, "Login", "Lien ignoré : ${uri.scheme}")
+                        return true
+                    }
+                    // Les iframes (captcha, vérification) ne sont pas filtrées ici
                     if (!request.isForMainFrame) return false
-                    val raw = request.url?.toString() ?: return false
-                    return handleNavigation(view, raw, logBlocked = false)
+                    val allowed = isLoginHostAllowed(uri.host)
+                    if (!allowed) repository.log(LogLevel.WARN, "Login", "Hôte bloqué : ${uri.host}")
+                    return !allowed
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError
+                ) {
+                    repository.log(LogLevel.WARN, "Login", "Erreur ${error.description} : ${request.url.host}")
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    errorResponse: WebResourceResponse
+                ) {
+                    repository.log(
+                        LogLevel.WARN, "Login",
+                        "HTTP ${errorResponse.statusCode} : ${request.url.host}${request.url.path}"
+                    )
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    repository.log(LogLevel.WARN, "Login", "Le moteur de rendu WebView s'est arrêté")
+                    onRendererGone()
+                    return true
                 }
             }
-            val loginStartUrl = if (target == SiteTarget.INSTAGRAM) {
-                "https://www.instagram.com/accounts/login/"
-            } else {
-                target.baseUrl
-            }
-            loadUrl(loginStartUrl)
+
+            loadUrl(startUrl)
         }
+    }
+
+    private fun isLoginHostAllowed(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return LOGIN_HOSTS.any { h == it || h.endsWith(".$it") } || DomainWhitelist.isHostAllowed(h)
     }
 
     fun destroyAll() {
         webViews.values.forEach { it.destroy() }
         webViews.clear()
         loadWaiters.clear()
+    }
+
+    private companion object {
+        const val INSTAGRAM_LOGIN_URL = "https://www.instagram.com/accounts/login/"
+        val LOGIN_HOSTS = listOf("instagram.com", "facebook.com", "meta.com")
     }
 }
