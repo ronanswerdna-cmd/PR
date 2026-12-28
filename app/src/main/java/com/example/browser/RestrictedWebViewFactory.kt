@@ -74,10 +74,8 @@ class RestrictedWebViewFactory(
                     setSupportMultipleWindows(false)
                 }
 
-                CookieManager.getInstance().apply {
-                    setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(this@apply, true)
-                }
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                 addJavascriptInterface(PRBrowserJsBridge(target, repository), "PRBrowserJsBridge")
 
