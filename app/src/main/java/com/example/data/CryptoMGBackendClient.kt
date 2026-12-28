@@ -12,17 +12,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
-import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.temporal.ChronoUnit
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 object CryptoMGConfig {
-    const val SUPABASE_URL = "https://lovable.cloud"
+    const val SUPABASE_URL = "https://c--7cba941a-0fc9-4d77-9faa-759c000cbca8-prod.lovable.cloud"
     const val SUPABASE_ANON_KEY = "sb_publishable_yhYqWhkyhDwt-t_wTtvdkg_Nzlhn7ap"
 
     const val DEFAULT_CONTACT_LABEL = "Contacter Crypto MG pour obtenir une clé"
-    const val DEFAULT_CONTACT_URL = "https://t.me"
+    // À remplacer par votre vrai lien Telegram
+    const val DEFAULT_CONTACT_URL = "https://www.facebook.com/share/14vtMP4z2Em/?mibextid=wwXIfr"
 }
 
 class CryptoMGBackendClient(private val context: Context) {
@@ -43,12 +42,16 @@ class CryptoMGBackendClient(private val context: Context) {
         val expiresAt = prefs.getString("license_expires_at", "").orEmpty()
         val daysLeft = prefs.getInt("license_days_left", 0)
         val message = prefs.getString("license_message", "").orEmpty()
+        // La licence en cache ne doit pas survivre à sa date d'expiration
+        val expired = runCatching {
+            LocalDate.parse(expiresAt).isBefore(LocalDate.now(ZoneOffset.UTC))
+        }.getOrDefault(false)
         return LicenseStatus(
-            isValid = valid && code.isNotBlank(),
+            isValid = valid && code.isNotBlank() && !expired,
             code = code,
             expiresAt = expiresAt,
-            daysLeft = daysLeft,
-            message = message
+            daysLeft = if (expired) 0 else daysLeft,
+            message = if (expired) "Cette clé a expiré." else message
         )
     }
 
@@ -76,6 +79,7 @@ class CryptoMGBackendClient(private val context: Context) {
             conn.setRequestProperty("x-device-id", deviceId)
         }
     }
+
     suspend fun verifyAccessKey(rawCode: String): LicenseStatus = withContext(Dispatchers.IO) {
         val cleanCode = rawCode.trim().uppercase()
         if (cleanCode.isBlank()) {
@@ -85,17 +89,21 @@ class CryptoMGBackendClient(private val context: Context) {
         val currentDeviceId = getDeviceId()
 
         runCatching {
-            val encodedCode = URLEncoder.encode(cleanCode, "UTF-8")
-            val queryUrl = URL(
-                "${CryptoMGConfig.SUPABASE_URL.trimEnd('/')}/rest/v1/access_keys?code=eq.$encodedCode&select=*"
-            )
-            val conn = (queryUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
+            // La vérification et la liaison à l'appareil sont faites côté serveur
+            val url = URL("${CryptoMGConfig.SUPABASE_URL.trimEnd('/')}/rest/v1/rpc/verify_access_key")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
                 connectTimeout = 12_000
                 readTimeout = 12_000
+                doOutput = true
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 applySupabaseHeaders(this, currentDeviceId)
             }
+            val payload = JSONObject()
+                .put("p_code", cleanCode)
+                .put("p_device_id", currentDeviceId)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
             val responseCode = conn.responseCode
             val stream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
@@ -106,78 +114,20 @@ class CryptoMGBackendClient(private val context: Context) {
                 return@withContext LicenseStatus(
                     isValid = false,
                     code = cleanCode,
-                    message = "Erreur serveur ($responseCode) : ${body.take(120)}"
+                    message = "Erreur serveur ($responseCode) : ${body.take(300)}"
                 )
             }
 
-            val array = JSONArray(body)
-            if (array.length() == 0) {
-                val invalid = LicenseStatus(isValid = false, code = cleanCode, message = "Clé introuvable.")
-                saveLicenseCache(invalid)
-                return@withContext invalid
-            }
-
-            val row = array.getJSONObject(0)
-            val isActive = row.optBoolean("is_active", true)
-            if (!isActive) {
-                val blocked = LicenseStatus(isValid = false, code = cleanCode, message = "Cette clé a été désactivée.")
-                saveLicenseCache(blocked)
-                return@withContext blocked
-            }
-
-            val boundDevice = row.optString("device_id", "").takeIf { it.isNotBlank() && it != "null" }
-            if (boundDevice != null && boundDevice != currentDeviceId) {
-                val wrongDevice = LicenseStatus(
-                    isValid = false,
-                    code = cleanCode,
-                    message = "Clé déjà utilisée sur un autre téléphone."
-                )
-                saveLicenseCache(wrongDevice)
-                return@withContext wrongDevice
-            }
-
-            val expiresAtRaw = row.optString("expires_at", "")
-            val daysLeft = runCatching {
-                val exp = OffsetDateTime.parse(expiresAtRaw).toInstant()
-                val now = Instant.now()
-                if (exp.isBefore(now)) -1 else ChronoUnit.DAYS.between(now, exp).toInt().coerceAtLeast(1)
-            }.getOrDefault(row.optInt("duration_days", 1))
-
-            if (daysLeft < 0) {
-                val expired = LicenseStatus(isValid = false, code = cleanCode, message = "Cette clé a expiré.")
-                saveLicenseCache(expired)
-                return@withContext expired
-            }
-
-            if (boundDevice == null) {
-                val patchUrl = URL(
-                    "${CryptoMGConfig.SUPABASE_URL.trimEnd('/')}/rest/v1/access_keys?code=eq.$encodedCode"
-                )
-                val patchConn = (patchUrl.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("X-HTTP-Method-Override", "PATCH")
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    setRequestProperty("Prefer", "return=minimal")
-                    applySupabaseHeaders(this, currentDeviceId)
-                }
-                val patchBody = JSONObject().apply { put("device_id", currentDeviceId) }
-                patchConn.outputStream.use { it.write(patchBody.toString().toByteArray(Charsets.UTF_8)) }
-                patchConn.responseCode
-                patchConn.disconnect()
-            }
-
-            val validStatus = LicenseStatus(
-                isValid = true,
+            val result = JSONObject(body)
+            val status = LicenseStatus(
+                isValid = result.getBoolean("valid"),
                 code = cleanCode,
-                expiresAt = expiresAtRaw.take(10),
-                daysLeft = daysLeft,
-                message = "Clé activée ($daysLeft j restants)"
+                expiresAt = if (result.isNull("expires_at")) "" else result.getString("expires_at"),
+                daysLeft = result.optInt("days_left", 0),
+                message = result.getString("message")
             )
-            saveLicenseCache(validStatus)
-            validStatus
+            saveLicenseCache(status)
+            status
         }.getOrElse { err ->
             val cached = getCachedLicenseStatus()
             if (cached.isValid && cached.code == cleanCode) {
@@ -191,6 +141,7 @@ class CryptoMGBackendClient(private val context: Context) {
             }
         }
     }
+
     suspend fun fetchAppFeed(): AppFeedPayload = withContext(Dispatchers.IO) {
         val fallbackAnnouncement = AppAnnouncement(
             id = "welcome-cryptomg",
