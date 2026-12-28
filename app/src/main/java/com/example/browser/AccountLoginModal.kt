@@ -1,0 +1,152 @@
+package com.example.browser
+
+import android.webkit.CookieManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.domain.DomainWhitelist
+import com.example.domain.SiteTarget
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import kotlinx.coroutines.delay
+
+@Composable
+fun AccountLoginModal(
+    target: SiteTarget,
+    factory: RestrictedWebViewFactory,
+    onConfirmed: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var detected by remember { mutableStateOf(false) }
+    var currentUrl by remember { mutableStateOf(target.baseUrl) }
+
+    val loginWebView = remember(target) {
+        factory.createIsolatedLoginWebView(context, target) { resolvedUrl ->
+            currentUrl = resolvedUrl
+            detected = true
+        }
+    }
+
+    LaunchedEffect(target) {
+        while (!detected) {
+            delay(1800)
+            val url = runCatching { loginWebView.url }.getOrNull() ?: target.baseUrl
+            currentUrl = url
+            val cookies = CookieManager.getInstance().getCookie(url)
+            if (DomainWhitelist.detectSessionFromCookies(target, cookies, url)) {
+                detected = true
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(ObsidianSurface)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Connexion ${target.label}",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = if (detected) "Cookie de session détecté automatiquement" else currentUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (detected) EmeraldPrimary else TextMuted,
+                        maxLines = 1
+                    )
+                }
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Fermer", color = TextPrimary)
+                }
+            }
+
+            HorizontalDivider(color = ObsidianBorder)
+
+            AndroidView(
+                factory = { loginWebView },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(ObsidianBg)
+            )
+
+            HorizontalDivider(color = ObsidianBorder)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        CookieManager.getInstance().flush()
+                        onConfirmed()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (detected) EmeraldPrimary else ObsidianBg,
+                        contentColor = if (detected) ObsidianBg else TextPrimary
+                    )
+                ) {
+                    Text(
+                        text = if (detected) "Valider la session ${target.label}" else "Confirmer manuellement la connexion",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+    Spacer(modifier = Modifier.height(0.dp))
+}
