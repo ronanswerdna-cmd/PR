@@ -14,6 +14,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.temporal.ChronoUnit
 
 object CryptoMGConfig {
@@ -105,7 +106,7 @@ class CryptoMGBackendClient(private val context: Context) {
                 return@withContext LicenseStatus(
                     isValid = false,
                     code = cleanCode,
-                    message = "Erreur serveur ($responseCode) : vérifiez les droits RLS."
+                    message = "Erreur serveur ($responseCode) : ${body.take(120)}"
                 )
             }
 
@@ -137,7 +138,7 @@ class CryptoMGBackendClient(private val context: Context) {
 
             val expiresAtRaw = row.optString("expires_at", "")
             val daysLeft = runCatching {
-                val exp = Instant.parse(expiresAtRaw)
+                val exp = OffsetDateTime.parse(expiresAtRaw).toInstant()
                 val now = Instant.now()
                 if (exp.isBefore(now)) -1 else ChronoUnit.DAYS.between(now, exp).toInt().coerceAtLeast(1)
             }.getOrDefault(row.optInt("duration_days", 1))
