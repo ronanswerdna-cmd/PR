@@ -13,16 +13,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object CryptoMGConfig {
-    // =========================================================================
-    // À REMPLIR APRÈS LA CRÉATION DE LOVABLE / SUPABASE :
-    // 1. SUPABASE_URL : ex. "https://supabase.co"
-    // 2. SUPABASE_ANON_KEY : votre clé publique "anon public" Supabase
-    // =========================================================================
-    const val SUPABASE_URL = "https://supabase.co"
-    const val SUPABASE_ANON_KEY = "VOTRE_CLE_ANON_SUPABASE"
+    const val SUPABASE_URL = "https://c--7cba941a-0fc9-4d77-9faa-759c000cbca8-prod.lovable.cloud"
+    const val SUPABASE_ANON_KEY = "sb_publishable_yhYqWhkyhDwt-t_wTtvdkg_Nzlhn7ap"
 
     const val DEFAULT_CONTACT_LABEL = "Contacter Crypto MG pour obtenir une clé"
-    const val DEFAULT_CONTACT_URL = "https://t.me"
+    const val DEFAULT_CONTACT_URL = "https://www.facebook.com/share/14vtMP4z2Em/?mibextid=wwXIfr"
 }
 
 class CryptoMGBackendClient(private val context: Context) {
@@ -66,18 +61,18 @@ class CryptoMGBackendClient(private val context: Context) {
         prefs.edit().clear().apply()
     }
 
+    private fun applySupabaseHeaders(conn: HttpURLConnection) {
+        val key = CryptoMGConfig.SUPABASE_ANON_KEY.trim()
+        conn.setRequestProperty("apikey", key)
+        if (!key.startsWith("sb_publishable_") && !key.startsWith("sb_secret_")) {
+            conn.setRequestProperty("Authorization", "Bearer $key")
+        }
+    }
+
     suspend fun verifyAccessKey(rawCode: String): LicenseStatus = withContext(Dispatchers.IO) {
         val cleanCode = rawCode.trim().uppercase()
         if (cleanCode.isBlank()) {
             return@withContext LicenseStatus(isValid = false, message = "Veuillez saisir votre clé d'accès.")
-        }
-
-        if (CryptoMGConfig.SUPABASE_URL.contains("VOTRE-PROJET")) {
-            return@withContext LicenseStatus(
-                isValid = false,
-                code = cleanCode,
-                message = "Serveur Crypto MG non encore configuré dans CryptoMGConfig."
-            )
         }
 
         runCatching {
@@ -88,8 +83,7 @@ class CryptoMGBackendClient(private val context: Context) {
                 readTimeout = 12_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("apikey", CryptoMGConfig.SUPABASE_ANON_KEY)
-                setRequestProperty("Authorization", "Bearer ${CryptoMGConfig.SUPABASE_ANON_KEY}")
+                applySupabaseHeaders(this)
             }
 
             val payload = JSONObject().apply {
@@ -121,11 +115,7 @@ class CryptoMGBackendClient(private val context: Context) {
                 daysLeft = daysLeft,
                 message = msg
             )
-            if (isValid) {
-                saveLicenseCache(result)
-            } else {
-                saveLicenseCache(result.copy(isValid = false))
-            }
+            saveLicenseCache(result)
             result
         }.getOrElse { err ->
             val cached = getCachedLicenseStatus()
@@ -152,22 +142,13 @@ class CryptoMGBackendClient(private val context: Context) {
             createdAt = "Aujourd'hui"
         )
 
-        if (CryptoMGConfig.SUPABASE_URL.contains("VOTRE-PROJET")) {
-            return@withContext AppFeedPayload(
-                announcements = listOf(fallbackAnnouncement),
-                contactLabel = CryptoMGConfig.DEFAULT_CONTACT_LABEL,
-                contactUrl = CryptoMGConfig.DEFAULT_CONTACT_URL
-            )
-        }
-
         runCatching {
             val endpoint = URL("${CryptoMGConfig.SUPABASE_URL.trimEnd('/')}/functions/v1/app-feed")
             val conn = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 12_000
                 readTimeout = 12_000
-                setRequestProperty("apikey", CryptoMGConfig.SUPABASE_ANON_KEY)
-                setRequestProperty("Authorization", "Bearer ${CryptoMGConfig.SUPABASE_ANON_KEY}")
+                applySupabaseHeaders(this)
             }
 
             val body = conn.inputStream.bufferedReader().use { it.readText() }
