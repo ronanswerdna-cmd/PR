@@ -10,13 +10,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.PRWorkApplication
-import com.example.data.BlockedDomainEntity
-import com.example.data.ExecutionLogEntity
-import com.example.data.ScriptEntity
+import com.example.data.CryptoMGBackendClient
 import com.example.domain.AccountSessionState
+import com.example.domain.AppAnnouncement
+import com.example.domain.AppFeedPayload
 import com.example.domain.AppTab
 import com.example.domain.EngineConfig
 import com.example.domain.EngineSnapshot
+import com.example.domain.LicenseStatus
 import com.example.domain.LogLevel
 import com.example.domain.PermissionStatus
 import com.example.domain.SiteTarget
@@ -33,6 +34,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as PRWorkApplication
     private val repo = app.repository
+    private val backendClient = CryptoMGBackendClient(application)
     val webViewFactory = app.webViewFactory
 
     val sessionState: StateFlow<AccountSessionState> = repo.sessionState
@@ -41,14 +43,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val config: StateFlow<EngineConfig> = repo.preferences.config
     val engineSnapshot: StateFlow<EngineSnapshot> = app.engine.snapshot
 
-    val scripts: StateFlow<List<ScriptEntity>> = repo.scripts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _licenseStatus = MutableStateFlow(backendClient.getCachedLicenseStatus())
+    val licenseStatus: StateFlow<LicenseStatus> = _licenseStatus.asStateFlow()
 
-    val logs: StateFlow<List<ExecutionLogEntity>> = repo.logs
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _isCheckingLicense = MutableStateFlow(false)
+    val isCheckingLicense: StateFlow<Boolean> = _isCheckingLicense.asStateFlow()
 
-    val blockedDomains: StateFlow<List<BlockedDomainEntity>> = repo.blockedDomains
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _appFeed = MutableStateFlow(AppFeedPayload())
+    val appFeed: StateFlow<AppFeedPayload> = _appFeed.asStateFlow()
+
+    // Notification affichée à l'entrée à chaque ouverture de l'application
+    private val _entryNotification = MutableStateFlow<AppAnnouncement?>(null)
+    val entryNotification: StateFlow<AppAnnouncement?> = _entryNotification.asStateFlow()
+
+    private val _hasUnreadUpdates = MutableStateFlow(true)
+    val hasUnreadUpdates: StateFlow<Boolean> = _hasUnreadUpdates.asStateFlow()
 
     private val _isBrowserUnlocked = MutableStateFlow(false)
     val isBrowserUnlocked: StateFlow<Boolean> = _isBrowserUnlocked.asStateFlow()
@@ -62,12 +71,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _permissions = MutableStateFlow(checkPermissions())
     val permissions: StateFlow<PermissionStatus> = _permissions.asStateFlow()
 
-    private val _scriptsUnlocked = MutableStateFlow(false)
-    val scriptsUnlocked: StateFlow<Boolean> = _scriptsUnlocked.asStateFlow()
-
-    private val _lastManualOutput = MutableStateFlow<String?>(null)
-    val lastManualOutput: StateFlow<String?> = _lastManualOutput.asStateFlow()
-
     init {
         viewModelScope.launch {
             AutoRunnerForegroundService.navigationEvents.collect { tab ->
@@ -76,6 +79,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+
+        // Vérifie la clé mémorisée et récupère les nouveautés à chaque ouverture
+        viewModelScope.launch {
+            val savedCode = backendClient.getSavedKeyCode()
+            if (savedCode.isNotBlank()) {
+                _isCheckingLicense.value = true
+                _licenseStatus.value = backendClient.verifyAccessKey(savedCode)
+                _isCheckingLicense.value = false
+            }
+            refreshUpdates(showPopupOnEntry = true)
+        }
+    }
+
+    fun activateAccessKey(code: String) {
+        viewModelScope.launch {
+            _isCheckingLicense.value = true
+            val result = backendClient.verifyAccessKey(code)
+            _licenseStatus.value = result
+            _isCheckingLicense.value = false
+        }
+    }
+
+    fun resetAccessKey() {
+        backendClient.clearLicenseCache()
+        _licenseStatus.value = LicenseStatus(isValid = false)
+        _isBrowserUnlocked.value = false
+    }
+
+    fun refreshUpdates(showPopupOnEntry: Boolean = false) {
+        viewModelScope.launch {
+            val feed = backendClient.fetchAppFeed()
+            _appFeed.value = feed
+            val latest = feed.announcements.firstOrNull()
+            if (latest != null) {
+                _hasUnreadUpdates.value = true
+                if (showPopupOnEntry) {
+                    _entryNotification.value = latest
+                }
+            }
+        }
+    }
+
+    fun dismissEntryNotification() {
+        _entryNotification.value = null
     }
 
     fun refreshPermissions() {
@@ -118,14 +165,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unlockBrowser() {
-        if (!sessionState.value.allConnected) return
+        if (!sessionState.value.allConnected || !licenseStatus.value.isValid) return
         _isBrowserUnlocked.value = true
         _activeTab.value = AppTab.BROWSER
         AutoRunnerForegroundService.sendAction(getApplication(), AutoRunnerForegroundService.ACTION_SHOW_BUBBLE)
     }
 
     fun startFromGate() {
-        if (!sessionState.value.allConnected) return
+        if (!sessionState.value.allConnected || !licenseStatus.value.isValid) return
         _isBrowserUnlocked.value = true
         _activeTab.value = AppTab.BROWSER
         AutoRunnerForegroundService.sendAction(getApplication(), AutoRunnerForegroundService.ACTION_START)
@@ -142,6 +189,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) {
         _activeTab.value = tab
+        if (tab == AppTab.UPDATES) {
+            _hasUnreadUpdates.value = false
+        }
     }
 
     fun selectSite(site: SiteTarget) {
@@ -159,45 +209,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSoftwareRendering(enabled: Boolean) {
         repo.preferences.setUseSoftwareRendering(enabled)
         webViewFactory.applySoftwareRenderingToAll(enabled)
-    }
-
-    fun unlockScripts(password: String): Boolean {
-        val ok = repo.preferences.verifyAdminPassword(password)
-        if (ok) _scriptsUnlocked.value = true
-        return ok
-    }
-
-    fun lockScripts() {
-        _scriptsUnlocked.value = false
-    }
-
-    fun saveScript(entity: ScriptEntity) {
-        viewModelScope.launch {
-            repo.saveScript(entity)
-            repo.log(LogLevel.INFO, "Scripts", "Script enregistré : ${entity.name}")
-        }
-    }
-
-    fun toggleScriptEnabled(name: String, enabled: Boolean) {
-        viewModelScope.launch {
-            repo.toggleScript(name, enabled)
-        }
-    }
-
-    fun runScriptManually(entity: ScriptEntity) {
-        viewModelScope.launch {
-            val target = runCatching { SiteTarget.valueOf(entity.targetSite) }
-                .getOrDefault(SiteTarget.PR_SOCIAL)
-            val result = app.engine.runManualScript(entity.name, target)
-            _lastManualOutput.value = "${entity.name} → $result"
-        }
-    }
-
-    fun clearLogs() {
-        viewModelScope.launch { repo.clearLogs() }
-    }
-
-    fun clearBlockedDomains() {
-        viewModelScope.launch { repo.clearBlockedDomains() }
     }
 }
