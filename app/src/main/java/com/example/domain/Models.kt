@@ -2,13 +2,16 @@ package com.example.domain
 
 enum class SiteTarget(val baseUrl: String, val label: String) {
     PR_SOCIAL("https://pr.social", "PR.SOCIAL"),
-    INSTAGRAM("https://www.instagram.com/accounts/login/", "Instagram")
+    INSTAGRAM("https://instagram.com", "Instagram"),
+    TIKTOK("https://tiktok.com", "TikTok")
 }
 
 enum class TaskMode(val code: String, val label: String) {
+    AUTO_IG_THEN_TIKTOK("auto_ig_tiktok", "Auto : Instagram puis TikTok"),
+    INSTAGRAM_ONLY("instagram_only", "Instagram uniquement"),
+    TIKTOK_ONLY("tiktok_only", "TikTok uniquement"),
     FOLLOWS_ONLY("follows", "Abonnements uniquement"),
-    LIKES_ONLY("likes", "J'aime uniquement"),
-    FOLLOWS_THEN_LIKES("follows_then_likes", "Abonnements puis J'aime")
+    LIKES_ONLY("likes", "J'aime uniquement")
 }
 
 enum class AppTab(val index: Int, val label: String) {
@@ -36,8 +39,16 @@ data class AppAnnouncement(
 
 data class AppFeedPayload(
     val announcements: List<AppAnnouncement> = emptyList(),
-    val contactLabel: String = "Contacter Crypto MG pour obtenir une clé",
-    val contactUrl: String = "https://t.me"
+    val contactLabel: String = "Contacter Crypto MG sur Facebook",
+    val contactUrl: String = "https://www.facebook.com/share/1Ftfi5hdXM/?mibextid=wwXIfr"
+)
+
+data class PaymentOffer(
+    val id: String,
+    val title: String,
+    val durationDays: Int,
+    val amountAriary: Int,
+    val formattedPrice: String
 )
 
 enum class BotPhase(val label: String) {
@@ -46,11 +57,12 @@ enum class BotPhase(val label: String) {
     FETCHING_STATS("Lecture des statistiques"),
     SELECTING_TASK("Sélection d'une tâche"),
     OPENING_PANEL("Ouverture de la fiche"),
-    EXTRACTING_LINK("Extraction du lien Instagram"),
+    EXTRACTING_LINK("Extraction du lien cible"),
     RUNNING_IG_ACTION("Action sur Instagram"),
+    RUNNING_TT_ACTION("Action sur TikTok"),
     VERIFYING_TASK("Vérification sur PR.SOCIAL"),
     BATCH_COOLDOWN("Pause anti-ban & échauffement"),
-    PAUSED_OBSTACLE("Pause obstacle / captcha"),
+    PAUSED_OBSTACLE("Pause obstacle / protection"),
     STOPPED("Arrêté")
 }
 
@@ -65,15 +77,20 @@ enum class LogLevel(val label: String) {
 data class AccountSessionState(
     val prSocialConnected: Boolean = false,
     val instagramConnected: Boolean = false,
+    val tiktokConnected: Boolean = false,
     val instagramUsername: String? = null,
+    val tiktokUsername: String? = null,
     val prSocialVerifiedAt: Long? = null,
-    val instagramVerifiedAt: Long? = null
+    val instagramVerifiedAt: Long? = null,
+    val tiktokVerifiedAt: Long? = null
 ) {
     val connectedCount: Int
-        get() = (if (prSocialConnected) 1 else 0) + (if (instagramConnected) 1 else 0)
+        get() = (if (prSocialConnected) 1 else 0) +
+            (if (instagramConnected) 1 else 0) +
+            (if (tiktokConnected) 1 else 0)
 
     val allConnected: Boolean
-        get() = prSocialConnected && instagramConnected
+        get() = prSocialConnected && (instagramConnected || tiktokConnected)
 }
 
 data class PermissionStatus(
@@ -102,7 +119,7 @@ data class StatsSnapshot(
 }
 
 data class EngineConfig(
-    val taskMode: TaskMode = TaskMode.FOLLOWS_THEN_LIKES,
+    val taskMode: TaskMode = TaskMode.AUTO_IG_THEN_TIKTOK,
     val dataSaverEnabled: Boolean = true,
     val useSoftwareRendering: Boolean = false,
     val batchTaskLimit: Int = BATCH_TASK_LIMIT,
@@ -111,7 +128,7 @@ data class EngineConfig(
     val warmupMaxLikes: Int = WARMUP_MAX_LIKES
 ) {
     companion object {
-        const val BATCH_TASK_LIMIT = 50
+        const val BATCH_TASK_LIMIT = 40
         const val BATCH_COOLDOWN_SECONDS = 900
         const val STATS_INTERVAL_TASKS = 10
         const val WARMUP_MAX_LIKES = 3
@@ -130,7 +147,8 @@ data class EngineSnapshot(
     val warmupLikesUsed: Int = 0,
     val activeSite: SiteTarget = SiteTarget.PR_SOCIAL,
     val stats: StatsSnapshot = StatsSnapshot(),
-    val lastInstagramHandle: String? = null
+    val lastInstagramHandle: String? = null,
+    val lastTikTokHandle: String? = null
 )
 
 data class WhoAmIResult(
@@ -141,6 +159,7 @@ data class WhoAmIResult(
 
 data class SelectResult(
     val r: String = "none",
+    val platform: String = "instagram",
     val kind: String = "follow",
     val key: String = "",
     val label: String = "",
@@ -153,6 +172,7 @@ data class SelectResult(
 
 data class PanelResult(
     val r: String = "none",
+    val platform: String = "instagram",
     val kind: String = "follow",
     val hasStart: Boolean = false,
     val hasCheck: Boolean = false,
@@ -175,6 +195,10 @@ data class LinkResult(
 data class IgFollowResult(
     val r: String = "notfound",
     val rateLimited: Boolean = false,
+    val cx: Float? = null,
+    val cy: Float? = null,
+    val vw: Float? = null,
+    val vh: Float? = null,
     val msg: String = ""
 )
 
