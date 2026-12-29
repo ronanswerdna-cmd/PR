@@ -9,14 +9,20 @@ object DomainWhitelist {
         "pr.social",
         "instagram.com",
         "cdninstagram.com",
+        "tiktok.com",
+        "tiktokcdn.com",
+        "tiktokv.com",
+        "musical.ly",
+        "byteoversea.com",
         "fbcdn.net",
         "facebook.com",
+        "m.me",
         "fbsbx.com",
         "gstatic.com",
         "google.com",
         "recaptcha.net",
         "hcaptcha.com",
-        "challenges.cloudflare.com"
+        "https://cloudflare.com"
     )
 
     private val telemetryHosts = listOf(
@@ -25,8 +31,8 @@ object DomainWhitelist {
         "google-analytics.com",
         "googletagmanager.com",
         "connect.facebook.net",
-        "graph.instagram.com",
-        "logging.instagram.com",
+        "https://instagram.com",
+        "https://instagram.com",
         "sentry.io",
         "hotjar.com",
         "amplitude.com",
@@ -35,6 +41,7 @@ object DomainWhitelist {
     )
 
     private val igSessionKeys = listOf("sessionid", "ds_user_id")
+    private val ttSessionKeys = listOf("sessionid", "sid_tt", "uid_tt")
     private val prSessionKeys = listOf("session", "phpsessid", "remember", "auth", "token", "jwt", "user_id", "pr_session")
 
     fun isHostAllowed(host: String?): Boolean {
@@ -93,6 +100,12 @@ object DomainWhitelist {
                     !value.isNullOrBlank() && value != "deleted" && value != "\"\""
                 }
             }
+            SiteTarget.TIKTOK -> {
+                ttSessionKeys.any { key ->
+                    val value = parsed[key]
+                    !value.isNullOrBlank() && value != "deleted" && value != "\"\""
+                }
+            }
             SiteTarget.PR_SOCIAL -> {
                 val hasStrongCookie = prSessionKeys.any { key ->
                     parsed.entries.any { (k, v) ->
@@ -122,10 +135,16 @@ object DomainWhitelist {
             val username = uri.getQueryParameter("username")
             val shortcode = uri.getQueryParameter("id") ?: uri.getQueryParameter("shortcode")
             return when {
-                host == "user" && !username.isNullOrBlank() -> "https://www.instagram.com/${Uri.encode(username)}/"
-                host == "media" && !shortcode.isNullOrBlank() -> "https://www.instagram.com/p/${Uri.encode(shortcode)}/"
-                else -> "https://www.instagram.com/"
+                host == "user" && !username.isNullOrBlank() -> "https://instagram.com{Uri.encode(username)}/"
+                host == "media" && !shortcode.isNullOrBlank() -> "https://instagram.com{Uri.encode(shortcode)}/"
+                else -> "https://instagram.com"
             }
+        }
+
+        if (lower.startsWith("tiktok://") || lower.startsWith("snssdk1233://")) {
+            val uri = Uri.parse(trimmed)
+            val path = uri.path.orEmpty()
+            return if (path.isNotBlank()) "https://tiktok.com$path" else "https://tiktok.com"
         }
 
         if (lower.startsWith("intent://")) {
@@ -135,7 +154,11 @@ object DomainWhitelist {
                 return resolveExternalIntentToHttps(fallback)
             }
             val cleaned = trimmed.removePrefix("intent://").substringBefore("#Intent")
-            val candidate = if (cleaned.contains("instagram.com")) "https://$cleaned" else "https://www.instagram.com/$cleaned"
+            val candidate = when {
+                cleaned.contains("tiktok.com") -> "https://$cleaned"
+                cleaned.contains("instagram.com") -> "https://$cleaned"
+                else -> "https://instagram.com"
+            }
             val host = Uri.parse(candidate).host
             return if (isHostAllowed(host)) candidate else null
         }
