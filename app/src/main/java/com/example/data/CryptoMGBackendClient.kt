@@ -19,7 +19,7 @@ import java.time.OffsetDateTime
 import java.time.temporal.ChronoUnit
 
 object CryptoMGConfig {
-    const val SUPABASE_URL = "https://lovable.cloud"
+    const val SUPABASE_URL = "https://c--7cba941a-0fc9-4d77-9faa-759c000cbca8-prod.lovable.cloud"
     const val SUPABASE_ANON_KEY = "sb_publishable_yhYqWhkyhDwt-t_wTtvdkg_Nzlhn7ap"
 
     const val FACEBOOK_PROFILE_URL = "https://www.facebook.com/share/1Ftfi5hdXM/?mibextid=wwXIfr"
