@@ -1,15 +1,20 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,20 +58,25 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.browser.AccountLoginModal
 import com.example.browser.RestrictedWebViewFactory
+import com.example.data.CryptoMGBackendClient
+import com.example.data.CryptoMGConfig
 import com.example.domain.AccountSessionState
 import com.example.domain.AppFeedPayload
 import com.example.domain.LicenseStatus
+import com.example.domain.PaymentOffer
 import com.example.domain.PermissionStatus
 import com.example.domain.SiteTarget
 import com.example.ui.theme.BlockedRose
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.PrOrangeAccent
 import com.example.ui.theme.PrOrangePrimary
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
+import kotlinx.coroutines.launch
 
 @Composable
 fun ConnectionGateScreen(
@@ -83,7 +95,11 @@ fun ConnectionGateScreen(
     onStartFromGate: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val backendClient = remember { CryptoMGBackendClient(context) }
+
     var activeModal by remember { mutableStateOf<SiteTarget?>(null) }
+    var showPaymentModal by remember { mutableStateOf(false) }
     var keyInput by remember(licenseStatus.code) { mutableStateOf(licenseStatus.code) }
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -174,7 +190,7 @@ fun ConnectionGateScreen(
                     }
                 } else {
                     Text(
-                        text = "Entrez votre clé d'accès (1 à 30 jours) fournie par Crypto MG.",
+                        text = "Entrez votre clé d'accès (1 à 30 jours) ou commandez-en une via Mobile Money.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
                     )
@@ -227,23 +243,18 @@ fun ConnectionGateScreen(
                     }
 
                     OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(appFeed.contactUrl))
-                                context.startActivity(intent)
-                            }
-                        },
+                        onClick = { showPaymentModal = true },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
+                            .height(44.dp),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, PrOrangePrimary.copy(alpha = 0.7f))
+                        border = BorderStroke(1.dp, PrOrangePrimary)
                     ) {
                         Text(
-                            text = appFeed.contactLabel,
+                            text = "Demander une clé d'accès",
                             color = PrOrangeAccent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -251,13 +262,13 @@ fun ConnectionGateScreen(
         }
 
         Text(
-            text = "Comptes requis (${session.connectedCount}/2)",
+            text = "Comptes connectés (${session.connectedCount}/3)",
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary
         )
 
         AccountRowCard(
-            title = "PR.SOCIAL",
+            title = "PR.SOCIAL (Obligatoire)",
             subtitle = if (session.prSocialConnected) "Session connectée" else "Connexion requise sur pr.social",
             connected = session.prSocialConnected,
             onOpen = { activeModal = SiteTarget.PR_SOCIAL },
@@ -269,11 +280,23 @@ fun ConnectionGateScreen(
             subtitle = if (session.instagramConnected) {
                 session.instagramUsername?.let { "Connecté : @${it.removePrefix("@")}" } ?: "Session connectée"
             } else {
-                "Connexion requise sur instagram.com"
+                "Connectez Instagram pour les tâches IG"
             },
             connected = session.instagramConnected,
             onOpen = { activeModal = SiteTarget.INSTAGRAM },
             onReset = { onResetAccount(SiteTarget.INSTAGRAM) }
+        )
+
+        AccountRowCard(
+            title = "TikTok (Bascule auto)",
+            subtitle = if (session.tiktokConnected) {
+                session.tiktokUsername?.let { "Connecté : @${it.removePrefix("@")}" } ?: "Session connectée"
+            } else {
+                "Connectez TikTok pour prendre le relais d'IG"
+            },
+            connected = session.tiktokConnected,
+            onOpen = { activeModal = SiteTarget.TIKTOK },
+            onReset = { onResetAccount(SiteTarget.TIKTOK) }
         )
         Text(
             text = "Autorisations système",
@@ -358,7 +381,7 @@ fun ConnectionGateScreen(
                 Text(
                     text = when {
                         !licenseStatus.isValid -> "Activez votre clé d'accès Crypto MG pour déverrouiller l'application."
-                        else -> "Connectez PR.SOCIAL et Instagram (2/2) pour continuer."
+                        else -> "Connectez PR.SOCIAL + Instagram ou TikTok pour démarrer."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = PrOrangeAccent,
@@ -378,6 +401,34 @@ fun ConnectionGateScreen(
         )
     }
 
+    // Modale Mobile Money (Offres 4 000 Ar / 10 000 Ar + Airtel & MVola + Référence + Facebook)
+    if (showPaymentModal) {
+        PaymentKeyRequestDialog(
+            onDismiss = { showPaymentModal = false },
+            onSubmitPayment = { clientName, offer, provider, reference ->
+                scope.launch {
+                    val res = backendClient.submitPaymentAndGenerateKey(clientName, offer, provider, reference)
+                    res.onSuccess { generatedCode ->
+                        keyInput = generatedCode
+                        showPaymentModal = false
+
+                        val message = "Bonjour Crypto MG, j'ai déjà envoyé ${offer.formattedPrice} ($provider) pour l'offre ${offer.title} avec la référence de transfert : ${reference.trim().uppercase()}. Je veux récupérer ma clé d'activation ($generatedCode)."
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Demande PR Work", message))
+                        Toast.makeText(context, "Message et référence copiés ! Collez sur Facebook.", Toast.LENGTH_LONG).show()
+
+                        runCatching {
+                            val fbIntent = Intent(Intent.ACTION_VIEW, Uri.parse(CryptoMGConfig.FACEBOOK_PROFILE_URL))
+                            context.startActivity(fbIntent)
+                        }
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Erreur lors de l'envoi", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+
     activeModal?.let { target ->
         AccountLoginModal(
             target = target,
@@ -389,6 +440,158 @@ fun ConnectionGateScreen(
             onDismiss = { activeModal = null }
         )
     }
+}
+@Composable
+private fun PaymentKeyRequestDialog(
+    onDismiss: () -> Unit,
+    onSubmitPayment: (clientName: String, offer: PaymentOffer, provider: String, reference: String) -> Unit
+) {
+    val context = LocalContext.current
+    var selectedOffer by remember { mutableStateOf(CryptoMGConfig.OFFERS.first()) }
+    var selectedProvider by remember { mutableStateOf("MVola") }
+    var clientName by remember { mutableStateOf("") }
+    var transferRef by remember { mutableStateOf("") }
+
+    fun copyNumber(label: String, number: String) {
+        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cb.setPrimaryClip(ClipData.newPlainText(label, number))
+        Toast.makeText(context, "$label copié : $number", Toast.LENGTH_SHORT).show()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianSurface,
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Column {
+                Text(
+                    text = "Commander une clé d'accès",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Choisissez votre offre avant d'envoyer l'argent",
+                    fontSize = 11.sp,
+                    color = PrOrangeAccent
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 1. Choix de l'offre
+                Text("1. Choisissez votre offre :", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                CryptoMGConfig.OFFERS.forEach { offer ->
+                    val isSel = selectedOffer.id == offer.id
+                    Surface(
+                        color = if (isSel) PrOrangePrimary.copy(alpha = 0.16f) else ObsidianElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (isSel) PrOrangePrimary else ObsidianBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedOffer = offer }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(offer.title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text(offer.formattedPrice, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PrOrangePrimary)
+                        }
+                    }
+                }
+
+                // 2. Numéros de paiement Mobile Money
+                Text("2. Envoyez ${selectedOffer.formattedPrice} sur :", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+
+                Surface(
+                    color = ObsidianElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (selectedProvider == "MVola") PrOrangePrimary else ObsidianBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            selectedProvider = "MVola"
+                            copyNumber("Numéro MVola", CryptoMGConfig.MVOLA_NUMBER)
+                        }
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("MVola : ${CryptoMGConfig.MVOLA_NUMBER} (Appuyer pour copier)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PrOrangeAccent)
+                        Text("Nom : ${CryptoMGConfig.MVOLA_NAME}", fontSize = 11.sp, color = TextMuted)
+                    }
+                }
+
+                Surface(
+                    color = ObsidianElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (selectedProvider == "Airtel Money") PrOrangePrimary else ObsidianBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            selectedProvider = "Airtel Money"
+                            copyNumber("Numéro Airtel Money", CryptoMGConfig.AIRTEL_NUMBER)
+                        }
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Airtel Money : ${CryptoMGConfig.AIRTEL_NUMBER} (Appuyer pour copier)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PrOrangeAccent)
+                        Text("Nom : ${CryptoMGConfig.AIRTEL_NAME}", fontSize = 11.sp, color = TextMuted)
+                    }
+                }
+
+                // 3. Nom et Référence du transfert
+                Text("3. Entrez votre nom et la référence :", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                OutlinedTextField(
+                    value = clientName,
+                    onValueChange = { clientName = it },
+                    singleLine = true,
+                    placeholder = { Text("Votre nom / pseudo", color = TextMuted, fontSize = 12.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = PrOrangePrimary,
+                        unfocusedBorderColor = ObsidianBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    )
+                )
+
+                OutlinedTextField(
+                    value = transferRef,
+                    onValueChange = { transferRef = it.uppercase() },
+                    singleLine = true,
+                    placeholder = { Text("Référence du transfert (Ex: MP2612...)", color = TextMuted, fontSize = 12.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = PrOrangePrimary,
+                        unfocusedBorderColor = ObsidianBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    )
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmitPayment(clientName, selectedOffer, selectedProvider, transferRef) },
+                enabled = transferRef.trim().length >= 4,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrOrangePrimary,
+                    contentColor = ObsidianBg
+                )
+            ) {
+                Text("J'ai envoyé l'argent", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Annuler", color = TextMuted)
+            }
+        }
+    )
 }
 
 @Composable
