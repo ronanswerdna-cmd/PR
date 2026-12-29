@@ -3,9 +3,7 @@
     function vis(e) {
       if (!e || !e.getBoundingClientRect) return false;
       var r = e.getBoundingClientRect();
-      if (r.width < 2 || r.height < 2) {
-        return false;
-      }
+      if (r.width < 2 || r.height < 2) return false;
       var s = getComputedStyle(e);
       return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
     }
@@ -30,18 +28,14 @@
     function find(re) {
       var list = els();
       for (var i = 0; i < list.length; i++) {
-        if (vis(list[i]) && re.test(label(list[i]))) {
-          return list[i];
-        }
+        if (vis(list[i]) && re.test(label(list[i]))) return list[i];
       }
       return null;
     }
 
     function safeClick(el) {
       if (!el) return false;
-      try {
-        el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
-      } catch (se) {}
+      try { el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' }); } catch (se) {}
       var r = el.getBoundingClientRect();
       var cx = r.left + r.width / 2;
       var cy = r.top + r.height / 2;
@@ -56,34 +50,24 @@
         el.dispatchEvent(new MouseEvent('mousedown', opts));
         el.dispatchEvent(new MouseEvent('mouseup', opts));
       } catch (e2) {}
-      if (typeof el.click === 'function') {
-        el.click();
-        return true;
-      }
-      try {
-        el.dispatchEvent(new MouseEvent('click', opts));
-        return true;
-      } catch (e3) {
-        return false;
-      }
+      if (typeof el.click === 'function') { el.click(); return true; }
+      try { el.dispatchEvent(new MouseEvent('click', opts)); return true; } catch (e3) { return false; }
     }
 
     function panelTextFor(anchorEl) {
       var root = anchorEl;
       for (var k = 0; k < 12 && root; k++) {
         var pt = (root.innerText || '').replace(/\s+/g, ' ').trim();
-        if (pt.length > 35 && (/(?:R[ÉE]COMPENSE|REWARD)/i.test(pt) || /€|\$/.test(pt) || /Instagram/i.test(pt))) {
+        if (pt.length > 35 && (/(?:R[ÉE]COMPENSE|REWARD)/i.test(pt) || /€|\$/.test(pt) || /Instagram|TikTok/i.test(pt))) {
           return pt;
         }
         root = root.parentElement;
       }
       return (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
     }
-
     var mode = window.__pbVerifyMode || 'click';
     var fullText = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
 
-    // Detect "Revérifier dans Xs" countdown button (seen after "Un peu trop vite" on PR.SOCIAL)
     var reverifyCountdownBtn = find(/Rev[ée]rifier\s+dans\s+\d+\s*s|Re-?verify\s+in\s+\d+\s*s/i)
       || find(/V[ée]rifier\s+dans\s+\d+\s*s/i);
     var countdownSecs = 0;
@@ -93,7 +77,6 @@
       if (countdownSecs < 1) countdownSecs = 2;
     }
 
-    // Active verify / reverify button (not locked by countdown)
     var check = find(/V[ée]rifier mon abonnement|Verify (?:my )?follow/i)
       || find(/V[ée]rifier mon j['’]aime|Verify (?:my )?like/i)
       || find(/Valider la t[âa]che|Validate task|Complete task/i)
@@ -126,10 +109,7 @@
       : null;
 
     if (mode === 'next_task') {
-      if (nextTask) {
-        safeClick(nextTask);
-        return JSON.stringify({ r: 'next_clicked' });
-      }
+      if (nextTask) { safeClick(nextTask); return JSON.stringify({ r: 'next_clicked' }); }
       return JSON.stringify({ r: 'none' });
     }
 
@@ -146,8 +126,6 @@
     var expired = /d[ée]j[àa]\s+(?:[ée]t[ée]\s+)?compl[ée]t[ée]|expir[ée]e|indisponible|plus\s+disponible|termin[ée]e|annul[ée]e|already completed|expired/i.test(diagText);
     var rate = /limite|trop de tentatives|rate limit|bloque/i.test(fullText);
     var confirmedToast = /t[âa]che valid[ée]e|r[ée]compense attribu[ée]e|vous avez gagn[ée]|succ[èe]s|cr[ée]dit[ée]e?|task (?:validated|completed)|reward credited/i.test(alertText || fullText);
-
-    // Check if PR.SOCIAL is still mid-verification spinner ("Vérification...")
     var verifyingInFlight = !!find(/^V[ée]rification(?:\.\.\.|…)?$|^Verifying(?:\.\.\.|…)?$/i);
 
     var obstacle = 'none';
@@ -158,31 +136,19 @@
     else if (waitRetry) obstacle = 'wait_retry';
     else if (rate) obstacle = 'rate';
     else if (popupClose && vis(popupClose)) obstacle = 'popup_blocking';
-
-    // Network safety guard: never verify non-Instagram tasks
     if (check) {
-      var other = /(?:sur|on) (TikTok|YouTube|Facebook|Twitter|Threads|Telegram)/i.test(diagText)
-        && !/(?:sur|on) Instagram/i.test(diagText);
-      if (other) {
+      var unsupported = /(?:sur|on) (YouTube|Facebook|Twitter|Threads|Telegram)/i.test(diagText)
+        && !/(?:sur|on) (Instagram|TikTok)/i.test(diagText);
+      if (unsupported) {
         return JSON.stringify({ r: 'none', obstacle: 'wrong_network' });
       }
     }
 
-    // CHECK-ONLY MODE: Confirm whether the prior Verify click actually succeeded
     if (mode === 'check_only') {
       var hasAnyPendingUi = !!check || !!reverifyCountdownBtn || verifyingInFlight || tooFast || notDone || alreadyInProgress || !!keepTask;
-      var isConfirmed = !hasAnyPendingUi && (
-        (!close)
-        || confirmedToast
-        || !!nextTask
-      );
+      var isConfirmed = !hasAnyPendingUi && ((!close) || confirmedToast || !!nextTask);
       if (isConfirmed) {
-        return JSON.stringify({
-          r: 'confirmed',
-          hasContinue: !!cont,
-          hasNextTask: !!nextTask,
-          obstacle: 'none'
-        });
+        return JSON.stringify({ r: 'confirmed', hasContinue: !!cont, hasNextTask: !!nextTask, obstacle: 'none' });
       }
       return JSON.stringify({
         r: 'still_pending',
@@ -199,8 +165,6 @@
       });
     }
 
-    // If the inline cancel confirmation ("Annuler cette tâche ?") popped up accidentally,
-    // KEEP the task unless explicit forceCancel is requested so we never throw away a followed task!
     if (keepTask && !window.__pbForceCancel) {
       safeClick(keepTask);
       return JSON.stringify({ r: 'kept_task', obstacle: 'cancel_prompt_dismissed', hint: 'Garder la tâche' });
@@ -210,7 +174,6 @@
       return JSON.stringify({ r: 'obstacle', obstacle: 'cancel_prompt', hint: 'Confirmation annulation' });
     }
 
-    // If countdown button "Revérifier dans Xs" is active, wait cleanly on PR.SOCIAL (never reload Instagram!)
     if (reverifyCountdownBtn) {
       return JSON.stringify({
         r: 'wait_countdown',
@@ -220,26 +183,14 @@
       });
     }
 
-    // If still showing "Vérification..." spinner, let it finish before clicking again
     if (verifyingInFlight && !check) {
-      return JSON.stringify({
-        r: 'wait_countdown',
-        obstacle: 'verifying',
-        waitSeconds: 1,
-        hint: 'Vérification en cours'
-      });
+      return JSON.stringify({ r: 'wait_countdown', obstacle: 'verifying', waitSeconds: 1, hint: 'Vérification en cours' });
     }
 
-    // CLICK MODE: Handle in-progress alert ONLY if we don't already have the Verify button open
     if (alreadyInProgress && !check) {
       if (nextTask) {
         safeClick(nextTask);
-        return JSON.stringify({
-          r: 'obstacle',
-          obstacle: 'next_task_clicked',
-          hasContinue: !!cont,
-          hint: fullText.slice(0, 120)
-        });
+        return JSON.stringify({ r: 'obstacle', obstacle: 'next_task_clicked', hasContinue: !!cont, hint: fullText.slice(0, 120) });
       }
       if (cont) {
         safeClick(cont);
@@ -248,26 +199,16 @@
       if (popupClose && vis(popupClose)) safeClick(popupClose);
       else if (close) safeClick(close);
       try { window.scrollTo(0, 0); } catch (e) {}
-      return JSON.stringify({
-        r: 'obstacle',
-        obstacle: 'already_in_progress',
-        hasContinue: !!cont,
-        hint: fullText.slice(0, 120)
-      });
+      return JSON.stringify({ r: 'obstacle', obstacle: 'already_in_progress', hasContinue: !!cont, hint: fullText.slice(0, 120) });
     }
 
     if (popupClose && vis(popupClose) && !check) {
       safeClick(popupClose);
-      return JSON.stringify({
-        r: 'obstacle',
-        obstacle: 'popup_blocking',
-        hasContinue: !!cont,
-        hint: fullText.slice(0, 120)
-      });
+      return JSON.stringify({ r: 'obstacle', obstacle: 'popup_blocking', hasContinue: !!cont, hint: fullText.slice(0, 120) });
     }
 
     if (check) {
-      var taskKind = /j['’]aime|like/i.test(label(check)) || /(?:J['’]aime|Like)\s+(?:sur|on)\s+Instagram/i.test(diagText) ? 'like' : 'follow';
+      var taskKind = /j['’]aime|like/i.test(label(check)) || /(?:J['’]aime|Like)\s+(?:sur|on)\s+(?:Instagram|TikTok)/i.test(diagText) ? 'like' : 'follow';
       safeClick(check);
       return JSON.stringify({
         r: 'clicked_verify',
@@ -290,14 +231,7 @@
       return JSON.stringify({ r: 'resumed', obstacle: obstacle, hasContinue: true });
     }
 
-    return JSON.stringify({
-      r: 'none',
-      obstacle: obstacle,
-      hasContinue: false,
-      hasClose: !!close,
-      hasNextTask: !!nextTask,
-      hint: diagText.slice(0, 140)
-    });
+    return JSON.stringify({ r: 'none', obstacle: obstacle, hasContinue: false, hasClose: !!close, hasNextTask: !!nextTask, hint: diagText.slice(0, 140) });
   } catch (err) {
     return JSON.stringify({ r: 'error', msg: String(err) });
   }
