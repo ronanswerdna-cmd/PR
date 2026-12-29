@@ -55,7 +55,6 @@ class SystemOverlayBubbleController(
 
         val root = FrameLayout(context)
 
-        // 1. ÉTAT FERMÉ : Cercle parfait (48dp x 48dp)
         val circleSize = dp(48f)
         val circleContainer = FrameLayout(context).apply {
             layoutParams = FrameLayout.LayoutParams(circleSize, circleSize)
@@ -93,12 +92,11 @@ class SystemOverlayBubbleController(
 
         circleContainer.addView(circleLogo)
         circleContainer.addView(counterText)
-        // 2. ÉTAT OUVERT : Carte rectangulaire propre (sans aucun rond visible)
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
-                dp(250f),
+                dp(260f),
                 FrameLayout.LayoutParams.WRAP_CONTENT
             )
             setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
@@ -112,7 +110,6 @@ class SystemOverlayBubbleController(
         }
         cardView = card
 
-        // En-tête de la carte (Logo + PR Work + Signature Crypto MG + Bouton Réduire)
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -129,11 +126,7 @@ class SystemOverlayBubbleController(
 
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         val titleText = TextView(context).apply {
@@ -152,31 +145,51 @@ class SystemOverlayBubbleController(
         titleCol.addView(titleText)
         titleCol.addView(signatureText)
 
+        // Bouton Réduire (—)
         val minimizeBtn = TextView(context).apply {
             text = "—"
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#F8FAFC"))
-            setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
+            setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(8f).toFloat()
+                cornerRadius = dp(7f).toFloat()
                 setColor(Color.parseColor("#1A1F2C"))
                 setStroke(dp(1f), Color.parseColor("#262D3D"))
             }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6f) }
             setOnClickListener { setExpanded(false) }
+        }
+
+        // Bouton Quitter / Fermer la bulle (✕)
+        val closeBubbleBtn = TextView(context).apply {
+            text = "✕"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#EF4444"))
+            setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(7f).toFloat()
+                setColor(Color.parseColor("#1A1F2C"))
+                setStroke(dp(1f), Color.parseColor("#EF4444"))
+            }
+            setOnClickListener { hide() }
         }
 
         headerRow.addView(headerLogo)
         headerRow.addView(titleCol)
         headerRow.addView(minimizeBtn)
+        headerRow.addView(closeBubbleBtn)
 
         val divider = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1f)
-            ).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f)).apply {
                 bottomMargin = dp(8f)
             }
             setBackgroundColor(Color.parseColor("#262D3D"))
@@ -203,21 +216,15 @@ class SystemOverlayBubbleController(
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(6f)
-            }
+            ).apply { bottomMargin = dp(6f) }
         }
 
         val tasksText = TextView(context).apply {
-            text = "Tâches : 0 / 50"
+            text = "Tâches : 0 / 40"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F8FAFC"))
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         tasksStatText = tasksText
 
@@ -227,11 +234,7 @@ class SystemOverlayBubbleController(
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.END
             setTextColor(Color.parseColor("#22C55E"))
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         balanceStatText = balanceText
 
@@ -259,18 +262,14 @@ class SystemOverlayBubbleController(
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#0B0D12"))
-            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(8f).toFloat()
                 setColor(Color.parseColor("#FF6B00"))
             }
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply {
-                marginEnd = dp(8f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6f)
             }
             setOnClickListener { onToggleRun() }
         }
@@ -282,18 +281,14 @@ class SystemOverlayBubbleController(
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#F8FAFC"))
-            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(8f).toFloat()
                 setColor(Color.parseColor("#1A1F2C"))
                 setStroke(dp(1f), Color.parseColor("#262D3D"))
             }
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 setExpanded(false)
                 onNavigateTab(AppTab.BROWSER)
@@ -361,9 +356,7 @@ class SystemOverlayBubbleController(
                 }
                 MotionEvent.ACTION_UP -> {
                     val moved = abs(event.rawX - touchX) + abs(event.rawY - touchY)
-                    if (moved < 18f && clickOpensCard) {
-                        setExpanded(true)
-                    }
+                    if (moved < 18f && clickOpensCard) setExpanded(true)
                     true
                 }
                 else -> false
@@ -387,7 +380,7 @@ class SystemOverlayBubbleController(
             isRunning = isRunning,
             phaseLabel = if (isRunning) "En cours" else "En veille",
             batchCompleted = batchCount,
-            batchLimit = 50,
+            batchLimit = 40,
             balanceText = null,
             detailMessage = null
         )
