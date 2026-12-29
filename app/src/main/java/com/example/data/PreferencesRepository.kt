@@ -10,7 +10,8 @@ import java.security.MessageDigest
 
 class PreferencesRepository(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences("prwork_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext
+        .getSharedPreferences("prwork_prefs", Context.MODE_PRIVATE)
 
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<EngineConfig> = _config.asStateFlow()
@@ -22,8 +23,8 @@ class PreferencesRepository(context: Context) {
     }
 
     private fun loadConfig(): EngineConfig {
-        val modeCode = prefs.getString(KEY_TASK_MODE, TaskMode.FOLLOWS_THEN_LIKES.code)
-        val mode = TaskMode.entries.firstOrNull { it.code == modeCode } ?: TaskMode.FOLLOWS_THEN_LIKES
+        val saved = prefs.getString(KEY_TASK_MODE, null)
+        val mode = TaskMode.entries.firstOrNull { it.name == saved } ?: DEFAULT_MODE
         return EngineConfig(
             taskMode = mode,
             dataSaverEnabled = prefs.getBoolean(KEY_DATA_SAVER, true),
@@ -32,7 +33,7 @@ class PreferencesRepository(context: Context) {
     }
 
     fun updateTaskMode(mode: TaskMode) {
-        prefs.edit().putString(KEY_TASK_MODE, mode.code).apply()
+        prefs.edit().putString(KEY_TASK_MODE, mode.name).apply()
         _config.value = _config.value.copy(taskMode = mode)
     }
 
@@ -58,7 +59,8 @@ class PreferencesRepository(context: Context) {
     }
 
     private fun sha256(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest("prwork_salt::$input".toByteArray())
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("prwork_salt::$input".toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
     }
 
@@ -68,5 +70,8 @@ class PreferencesRepository(context: Context) {
         private const val KEY_SOFTWARE_RENDER = "software_render"
         private const val KEY_ADMIN_HASH = "admin_hash"
         private const val DEFAULT_ADMIN_PASS = "admin1234"
+
+        // Première entrée de l'enum : ne casse pas si une entrée est renommée.
+        private val DEFAULT_MODE = TaskMode.entries.first()
     }
 }
