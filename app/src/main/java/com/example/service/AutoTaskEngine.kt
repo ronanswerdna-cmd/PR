@@ -36,10 +36,13 @@ class AutoTaskEngine(
     private val _snapshot = MutableStateFlow(EngineSnapshot())
     val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
 
+    private var igFollowBlockedUntilMs: Long = 0L
+
     suspend fun runLoop() {
         var batchCount = 0
         var sessionTotal = 0
         var tasksSinceStats = repository.preferences.config.value.statsIntervalTasks
+        var lastPlatform = "instagram"
         var lastKind = "follow"
         var lastTaskKey = ""
 
@@ -47,30 +50,28 @@ class AutoTaskEngine(
             it.copy(
                 isRunning = true,
                 phase = BotPhase.CHECKING_ACCOUNTS,
-                currentMessage = "Vérification du compte Instagram...",
+                currentMessage = "Vérification des comptes...",
                 batchCompleted = 0
             )
         }
 
         try {
-            // 1a. ig_whoami.js -> { r: "ok"|"none", u: string, login: boolean }
             val whoAmI = runWhoAmI()
-            if (whoAmI.loginRequired) {
-                repository.log(LogLevel.ERROR, "WhoAmI", "Session Instagram expirée : reconnexion requise")
-                updateSnapshot { it.copy(phase = BotPhase.PAUSED_OBSTACLE, currentMessage = "Connexion Instagram requise") }
-                return
-            }
             if (whoAmI.r == "ok" && whoAmI.username.isNotBlank()) {
                 repository.saveSession(SiteTarget.INSTAGRAM, true, whoAmI.username)
-                repository.log(LogLevel.SUCCESS, "WhoAmI", "Compte Instagram actif : @${whoAmI.username}")
                 updateSnapshot { it.copy(lastInstagramHandle = whoAmI.username) }
             }
 
+            val ttWho = runTikTokWhoAmI()
+            if (ttWho.r == "ok" && ttWho.username.isNotBlank()) {
+                repository.saveSession(SiteTarget.TIKTOK, true, ttWho.username)
+                updateSnapshot { it.copy(lastTikTokHandle = ttWho.username) }
+            }
             while (currentCoroutineContext().isActive) {
                 val cfg = repository.preferences.config.value
-                val (allowFollow, allowLike) = modeFlags(cfg.taskMode)
+                val flags = resolveModeFlags(cfg.taskMode)
+                val igFollowStillSafe = System.currentTimeMillis() > igFollowBlockedUntilMs
 
-                // Cycle anti-ban : toutes les 50 tâches -> pause 900s + auto_ig_warmup.js (max 3 likes)
                 if (batchCount >= cfg.batchTaskLimit) {
                     runCooldownWithWarmup(cfg.batchCooldownSeconds, cfg.warmupMaxLikes)
                     batchCount = 0
@@ -78,7 +79,6 @@ class AutoTaskEngine(
                     continue
                 }
 
-                // 1b. auto_stats.js toutes les 10 tâches -> { r, balance, gain, count, verifying, rejected, validated, paid_total }
                 if (tasksSinceStats >= cfg.statsIntervalTasks) {
                     updateSnapshot {
                         it.copy(
@@ -90,33 +90,35 @@ class AutoTaskEngine(
                     val stats = runStats()
                     if (stats.r == "ok") {
                         updateSnapshot { it.copy(stats = stats) }
-                        repository.log(
-                            LogLevel.INFO,
-                            "Stats",
-                            "Solde ${stats.formattedBalance} · Jour ${stats.formattedGain} (${stats.count ?: 0}) · Vérif ${stats.verifying ?: 0} · Validées ${stats.validated ?: 0}"
-                        )
                     }
                     tasksSinceStats = 0
                 }
 
-                // 2. auto_select.js -> gère __pbAllowFollow / __pbAllowLike / __pbTried / bannière pr_pause
                 updateSnapshot {
                     it.copy(
                         phase = BotPhase.SELECTING_TASK,
                         activeSite = SiteTarget.PR_SOCIAL,
-                        currentMessage = "Scan des tâches (${cfg.taskMode.label})"
+                        currentMessage = "Recherche de tâche (${cfg.taskMode.label})"
                     )
                 }
-                val select = runSelect(allowFollow, allowLike, skipContinue = false, waitInProgress = false)
+
+                val effectiveAllowFollow = flags.allowFollow && (igFollowStillSafe || flags.allowTikTok)
+                val select = runSelect(
+                    allowFollow = effectiveAllowFollow,
+                    allowLike = flags.allowLike,
+                    allowIg = flags.allowInstagram,
+                    allowTt = flags.allowTikTok,
+                    skipContinue = false,
+                    waitInProgress = false
+                )
+
                 when (select.r) {
                     "login" -> {
-                        repository.log(LogLevel.ERROR, "Select", "Session PR.SOCIAL expirée")
                         updateSnapshot { it.copy(phase = BotPhase.PAUSED_OBSTACLE, currentMessage = "Connexion PR.SOCIAL requise") }
                         return
                     }
                     "pr_pause" -> {
-                        val waitSec = select.pauseSeconds.coerceIn(30, 3600)
-                        repository.log(LogLevel.WARN, "AntiBan", "Bannière pause PR.SOCIAL (${select.scope}) : ${waitSec}s — ${select.hint}")
+                        val waitSec = select.pauseSeconds.coerceIn(30, 1800)
                         updateSnapshot { it.copy(phase = BotPhase.PAUSED_OBSTACLE, currentMessage = "Pause PR.SOCIAL (${waitSec}s)") }
                         interruptibleDelaySeconds(waitSec)
                         continue
@@ -131,42 +133,40 @@ class AutoTaskEngine(
                         continue
                     }
                     "scrolled", "next", "next_task", "closed" -> {
-                        delay(randomJitter(1100L, 1900L))
+                        delay(randomJitter(1100L, 1800L))
                         continue
                     }
                     "inprogress_alert" -> {
-                        delay(randomJitter(1500L, 2500L))
+                        delay(randomJitter(1500L, 2400L))
                         continue
                     }
                     "none" -> {
                         updateSnapshot { it.copy(currentMessage = "Aucune tâche disponible, nouveau scan...") }
-                        delay(randomJitter(3500L, 6500L))
+                        delay(randomJitter(4000L, 7000L))
                         webViewFactory.loadUrlAndWait(SiteTarget.PR_SOCIAL, "${SiteTarget.PR_SOCIAL.baseUrl}/tasks")
                         continue
                     }
                     "error" -> {
-                        repository.log(LogLevel.ERROR, "Select", select.msg.ifBlank { "Erreur JS auto_select" })
                         delay(2500L)
                         continue
                     }
                     "clicked", "continue", "open_panel" -> {
+                        lastPlatform = select.platform.ifBlank { "instagram" }
                         lastKind = select.kind.ifBlank { "follow" }
-                        lastTaskKey = select.key.ifBlank { lastKind }
+                        lastTaskKey = select.key.ifBlank { "$lastPlatform:$lastKind" }
                         updateSnapshot {
                             it.copy(
                                 currentTaskId = lastTaskKey.take(40),
-                                currentTaskType = lastKind.uppercase(),
-                                currentMessage = "Tâche sélectionnée : ${lastKind.uppercase()}"
+                                currentTaskType = "${lastPlatform.uppercase()} · ${lastKind.uppercase()}",
+                                currentMessage = "Tâche : ${lastPlatform.uppercase()} (${lastKind})"
                             )
                         }
                     }
                 }
 
-                delay(randomJitter(900L, 1600L))
-
-                // 3a. auto_panel.js -> analyse la fiche ouverte
-                updateSnapshot { it.copy(phase = BotPhase.OPENING_PANEL, currentMessage = "Analyse de la fiche") }
-                val panel = runPanel(allowFollow, allowLike, forceCancel = false)
+                delay(randomJitter(900L, 1500L))
+                updateSnapshot { it.copy(phase = BotPhase.OPENING_PANEL, currentMessage = "Ouverture de la fiche") }
+                val panel = runPanel(effectiveAllowFollow, flags.allowLike, forceCancel = false)
                 when (panel.r) {
                     "inprogress" -> {
                         val verified = runVerifyLoop(panel.kind.ifBlank { lastKind })
@@ -177,83 +177,80 @@ class AutoTaskEngine(
                         continue
                     }
                     "skipped", "next_task", "cancelled", "closed", "inprogress_alert" -> {
-                        repository.log(LogLevel.INFO, "Panel", "Tâche ignorée (${panel.r})")
                         delay(1200L)
                         continue
                     }
                     "start" -> {
                         lastKind = panel.kind.ifBlank { lastKind }
-                        // 3b. auto_start.js -> clique sur Commencer
                         val startRes = runStart()
                         if (startRes.r == "next_task" || startRes.r == "none") {
                             delay(1200L)
                             continue
                         }
-                        delay(randomJitter(1200L, 2200L))
+                        delay(randomJitter(1200L, 2000L))
                     }
                     "error" -> {
-                        repository.log(LogLevel.ERROR, "Panel", panel.msg)
                         delay(1800L)
                         continue
                     }
                 }
 
-                // 3c. auto_link.js -> extrait l'URL Instagram HTTPS nettoyée
-                updateSnapshot { it.copy(phase = BotPhase.EXTRACTING_LINK, currentMessage = "Extraction du lien Instagram") }
-                val link = runLink(allowFollow, allowLike)
+                updateSnapshot { it.copy(phase = BotPhase.EXTRACTING_LINK, currentMessage = "Extraction du lien cible") }
+                val link = runLink(effectiveAllowFollow, flags.allowLike)
                 if (link.r != "link" || link.url.isBlank()) {
-                    repository.log(LogLevel.WARN, "Link", "Lien absent (r=${link.r})")
-                    if (link.r == "waiting") {
-                        delay(1500L)
-                    }
+                    if (link.r == "waiting") delay(1500L)
                     continue
                 }
 
-                // 4. Instagram : loadUrl + stealth.js + follow/like + fallback performNativeTapFromViewport
+                val isTikTok = link.url.contains("tiktok.com", ignoreCase = true) || lastPlatform.equals("tiktok", ignoreCase = true)
                 val isLike = lastKind.equals("like", ignoreCase = true)
-                updateSnapshot {
-                    it.copy(
-                        phase = BotPhase.RUNNING_IG_ACTION,
-                        activeSite = SiteTarget.INSTAGRAM,
-                        currentMessage = if (isLike) "J'aime sur Instagram..." else "Abonnement sur Instagram..."
-                    )
-                }
-                webViewFactory.loadUrlAndWait(SiteTarget.INSTAGRAM, link.url)
-                delay(randomJitter(1800L, 3000L))
 
-                // stealth.js est idempotent (window.__pbStealthApplied)
-                execRawScript(SiteTarget.INSTAGRAM, "stealth.js")
-
-                val igOk = if (isLike) {
-                    performInstagramLike()
+                val actionOk = if (isTikTok) {
+                    updateSnapshot {
+                        it.copy(
+                            phase = BotPhase.RUNNING_TT_ACTION,
+                            activeSite = SiteTarget.TIKTOK,
+                            currentMessage = if (isLike) "J'aime sur TikTok..." else "Abonnement sur TikTok..."
+                        )
+                    }
+                    webViewFactory.loadUrlAndWait(SiteTarget.TIKTOK, link.url)
+                    delay(randomJitter(2200L, 3400L))
+                    if (isLike) performTikTokLike() else performTikTokFollow()
                 } else {
-                    performInstagramFollow()
+                    updateSnapshot {
+                        it.copy(
+                            phase = BotPhase.RUNNING_IG_ACTION,
+                            activeSite = SiteTarget.INSTAGRAM,
+                            currentMessage = if (isLike) "J'aime sur Instagram..." else "Abonnement sur Instagram..."
+                        )
+                    }
+                    webViewFactory.loadUrlAndWait(SiteTarget.INSTAGRAM, link.url)
+                    delay(randomJitter(1800L, 3000L))
+                    execRawScript(SiteTarget.INSTAGRAM, "stealth.js")
+                    if (isLike) performInstagramLike() else performInstagramFollow()
                 }
 
-                if (!igOk) {
-                    // Annule proprement la fiche si la cible Instagram est introuvable/bloquée
+                if (!actionOk) {
                     webViewFactory.evaluateJs(SiteTarget.PR_SOCIAL, "window.__pbForceCancel = true;")
-                    runPanel(allowFollow, allowLike, forceCancel = true)
+                    runPanel(effectiveAllowFollow, flags.allowLike, forceCancel = true)
                     webViewFactory.evaluateJs(SiteTarget.PR_SOCIAL, "window.__pbForceCancel = false;")
                     delay(1500L)
                     continue
                 }
 
-                // 5. Retour sur PR.SOCIAL -> auto_verify.js (click -> wait_countdown -> check_only)
                 updateSnapshot {
                     it.copy(
                         phase = BotPhase.VERIFYING_TASK,
                         activeSite = SiteTarget.PR_SOCIAL,
-                        currentMessage = "Vérification sur PR.SOCIAL..."
+                        currentMessage = "Validation sur PR.SOCIAL..."
                     )
                 }
-                delay(randomJitter(1000L, 1800L))
+                delay(randomJitter(1200L, 2000L))
                 val verified = runVerifyLoop(lastKind)
                 if (verified) {
                     batchCount += 1
                     sessionTotal += 1
                     tasksSinceStats += 1
-                    repository.log(LogLevel.SUCCESS, "Verify", "Tâche validée ($batchCount/${cfg.batchTaskLimit}) · ${lastKind.uppercase()}")
                     updateSnapshot {
                         it.copy(
                             batchCompleted = batchCount,
@@ -263,12 +260,12 @@ class AutoTaskEngine(
                     }
                 }
 
-                delay(randomJitter(2200L, 4500L))
+                delay(randomJitter(2800L, 5200L))
             }
         } catch (_: CancellationException) {
-            repository.log(LogLevel.INFO, "Engine", "Arrêt demandé par l'utilisateur")
+            repository.log(LogLevel.INFO, "Engine", "Arrêt demandé")
         } catch (t: Throwable) {
-            repository.log(LogLevel.ERROR, "Engine", "Erreur moteur : ${t.message ?: t::class.simpleName}")
+            repository.log(LogLevel.ERROR, "Engine", "Erreur : ${t.message ?: t::class.simpleName}")
         } finally {
             updateSnapshot {
                 it.copy(
@@ -280,7 +277,6 @@ class AutoTaskEngine(
             }
         }
     }
-
     private suspend fun performInstagramFollow(): Boolean {
         repeat(2) { attempt ->
             val res = runIgFollow()
@@ -290,27 +286,24 @@ class AutoTaskEngine(
             }
             when (res.r) {
                 "clicked", "already" -> {
-                    delay(randomJitter(1800L, 2800L))
+                    delay(randomJitter(2400L, 3200L))
                     val state = runIgFollowState()
                     if (state.rateLimited) {
                         handleInstagramRateLimit()
                         return false
                     }
-                    repository.log(LogLevel.INFO, "IG Follow", "action=${res.r} · state=${state.r}")
+                    if (res.r == "clicked" && state.r != "following") {
+                        igFollowBlockedUntilMs = System.currentTimeMillis() + 30 * 60 * 1000L
+                        repository.log(LogLevel.WARN, "AntiPause", "Abonnement Instagram annulé par IG : bascule sur Likes/TikTok pendant 30 min")
+                        return false
+                    }
                     return state.r == "following" || res.r == "already"
                 }
                 "dismissed" -> {
                     delay(1000L)
                     if (attempt == 1) return false
                 }
-                "login" -> {
-                    repository.log(LogLevel.ERROR, "IG Follow", "Session Instagram expirée")
-                    return false
-                }
-                "unavailable", "notfound", "error" -> {
-                    repository.log(LogLevel.WARN, "IG Follow", "Profil indisponible (${res.r})")
-                    return false
-                }
+                "login", "unavailable", "notfound", "error" -> return false
             }
         }
         return false
@@ -324,70 +317,80 @@ class AutoTaskEngine(
                 return false
             }
             when (res.r) {
-                "already" -> {
-                    repository.log(LogLevel.INFO, "IG Like", "Publication déjà aimée")
-                    return true
-                }
-                "located" -> {
-                    // Fallback tactile natif Android exact avec (cx, cy, vw, vh)
-                    if (res.cx != null && res.cy != null && res.vw != null && res.vh != null) {
-                        repository.log(LogLevel.INFO, "Touch", "performNativeTapFromViewport(${res.cx}, ${res.cy})")
+                "already" -> return true
+                "located", "clicked" -> {
+                    if (res.r == "located" && res.cx != null && res.cy != null && res.vw != null && res.vh != null) {
                         webViewFactory.tapViewport(SiteTarget.INSTAGRAM, res.cx, res.cy, res.vw, res.vh)
                     }
-                    delay(randomJitter(1800L, 2800L))
-                    val state = runIgLikeState()
-                    if (state.rateLimited) {
-                        handleInstagramRateLimit()
-                        return false
-                    }
-                    return state.r == "liked"
-                }
-                "clicked" -> {
-                    delay(randomJitter(1600L, 2600L))
+                    delay(randomJitter(1800L, 2600L))
                     var state = runIgLikeState()
-                    if (state.rateLimited) {
-                        handleInstagramRateLimit()
-                        return false
-                    }
-                    // Si le clic JS n'a pas été pris en compte par Instagram, déclenche un vrai MotionEvent Android
                     if (state.r != "liked" && res.cx != null && res.cy != null && res.vw != null && res.vh != null) {
-                        repository.log(LogLevel.INFO, "Touch", "Clic JS ignoré — secours tactile natif (${res.cx}, ${res.cy})")
                         webViewFactory.tapViewport(SiteTarget.INSTAGRAM, res.cx, res.cy, res.vw, res.vh)
-                        delay(randomJitter(1600L, 2500L))
+                        delay(randomJitter(1600L, 2400L))
                         state = runIgLikeState()
                     }
-                    repository.log(LogLevel.INFO, "IG Like", "action=${res.r} · state=${state.r}")
                     return state.r == "liked"
                 }
                 "dismissed" -> {
                     delay(1000L)
                     if (attempt == 1) return false
                 }
-                "login" -> {
-                    repository.log(LogLevel.ERROR, "IG Like", "Session Instagram expirée")
-                    return false
-                }
-                "unavailable", "notfound", "error" -> {
-                    repository.log(LogLevel.WARN, "IG Like", "Publication indisponible (${res.r})")
-                    return false
-                }
+                "login", "unavailable", "notfound", "error" -> return false
             }
         }
         return false
     }
 
+    private suspend fun performTikTokFollow(): Boolean {
+        val res = runTikTokFollow()
+        if (res.rateLimited) {
+            updateSnapshot { it.copy(phase = BotPhase.PAUSED_OBSTACLE, currentMessage = "Limite TikTok détectée (5 min)") }
+            interruptibleDelaySeconds(300)
+            return false
+        }
+        if (res.r == "already") return true
+        if (res.r == "clicked") {
+            delay(randomJitter(2200L, 3000L))
+            var state = runTikTokState()
+            if (state.r != "done" && res.cx != null && res.cy != null && res.vw != null && res.vh != null) {
+                webViewFactory.tapViewport(SiteTarget.TIKTOK, res.cx, res.cy, res.vw, res.vh)
+                delay(randomJitter(1800L, 2500L))
+                state = runTikTokState()
+            }
+            return state.r == "done"
+        }
+        return false
+    }
+
+    private suspend fun performTikTokLike(): Boolean {
+        val res = runTikTokLike()
+        if (res.rateLimited) {
+            updateSnapshot { it.copy(phase = BotPhase.PAUSED_OBSTACLE, currentMessage = "Limite TikTok détectée (5 min)") }
+            interruptibleDelaySeconds(300)
+            return false
+        }
+        if (res.r == "already") return true
+        if (res.r == "clicked") {
+            delay(randomJitter(2000L, 2800L))
+            var state = runTikTokState()
+            if (state.r != "done" && res.cx != null && res.cy != null && res.vw != null && res.vh != null) {
+                webViewFactory.tapViewport(SiteTarget.TIKTOK, res.cx, res.cy, res.vw, res.vh)
+                delay(randomJitter(1800L, 2400L))
+                state = runTikTokState()
+            }
+            return state.r == "done"
+        }
+        return false
+    }
     private suspend fun runVerifyLoop(taskKind: String): Boolean {
         repeat(6) {
             val clickRes = runVerify(mode = "click", forceCancel = false)
             when (clickRes.r) {
                 "wait_countdown" -> {
                     val waitSec = clickRes.waitSeconds.coerceIn(1, 30)
-                    repository.log(LogLevel.WARN, "Verify", "Attente revérification (${waitSec}s) : ${clickRes.hint}")
                     interruptibleDelaySeconds(waitSec)
                 }
-                "kept_task", "resumed" -> {
-                    delay(1000L)
-                }
+                "kept_task", "resumed" -> delay(1000L)
                 "clicked_verify" -> {
                     delay(randomJitter(1600L, 2500L))
                     val checkRes = runVerify(mode = "check_only", forceCancel = false)
@@ -395,36 +398,27 @@ class AutoTaskEngine(
                     if (checkRes.waitSeconds > 0) {
                         interruptibleDelaySeconds(checkRes.waitSeconds.coerceIn(1, 30))
                     } else if (checkRes.obstacle == "not_done" || checkRes.obstacle == "expired") {
-                        repository.log(LogLevel.WARN, "Verify", "Obstacle vérif (${checkRes.obstacle}) : ${checkRes.hint}")
                         return false
                     }
                 }
                 "obstacle" -> {
-                    repository.log(LogLevel.WARN, "Verify", "Obstacle ${clickRes.obstacle} (${taskKind}) : ${clickRes.hint}")
-                    if (clickRes.obstacle == "rate") {
-                        interruptibleDelaySeconds(180)
-                    }
+                    if (clickRes.obstacle == "rate") interruptibleDelaySeconds(180)
                     return false
                 }
                 "none" -> {
-                    if (clickRes.hasNextTask) {
-                        runVerify(mode = "next_task", forceCancel = false)
-                    }
+                    if (clickRes.hasNextTask) runVerify(mode = "next_task", forceCancel = false)
                     return false
                 }
-                "error" -> {
-                    repository.log(LogLevel.ERROR, "Verify", clickRes.msg)
-                    return false
-                }
+                "error" -> return false
             }
         }
         return false
     }
 
     private suspend fun handleInstagramRateLimit() {
-        repository.log(LogLevel.ERROR, "Instagram", "Limite de fréquence / Action Blocked — pause sécurité 10 min")
-        updateSnapshot { it.copy(phase = BotPhase.PAUSED_OBSTACLE, currentMessage = "Action bloquée Instagram (10 min)") }
-        interruptibleDelaySeconds(600)
+        igFollowBlockedUntilMs = System.currentTimeMillis() + 30 * 60 * 1000L
+        updateSnapshot { it.copy(phase = BotPhase.PAUSED_OBSTACLE, currentMessage = "Limite Instagram : bascule TikTok") }
+        delay(2000L)
     }
 
     private suspend fun runCooldownWithWarmup(seconds: Int, maxLikes: Int) {
@@ -433,7 +427,6 @@ class AutoTaskEngine(
         webViewFactory.loadUrlAndWait(SiteTarget.INSTAGRAM, SiteTarget.INSTAGRAM.baseUrl)
         delay(2000L)
         execRawScript(SiteTarget.INSTAGRAM, "stealth.js")
-        repository.log(LogLevel.INFO, "Cycle", "50 tâches atteintes : pause ${seconds / 60} min avec échauffement anti-ban")
 
         for (remaining in seconds downTo 1) {
             if (!currentCoroutineContext().isActive) break
@@ -450,12 +443,7 @@ class AutoTaskEngine(
             if (elapsed > 0 && elapsed % 18 == 0) {
                 val allowLikeNow = likesUsed < maxLikes && likeMarks.any { elapsed in it..(it + 18) }
                 val warmup = runWarmup(allowLikeNow)
-                if (warmup.rateLimited) {
-                    repository.log(LogLevel.WARN, "Warmup", "Limite détectée pendant l'échauffement")
-                } else if (warmup.r == "liked") {
-                    likesUsed += 1
-                    repository.log(LogLevel.INFO, "Warmup", "Like d'échauffement ($likesUsed/$maxLikes)")
-                }
+                if (warmup.r == "liked") likesUsed += 1
             }
             delay(1000L)
         }
@@ -465,9 +453,7 @@ class AutoTaskEngine(
     suspend fun runManualScript(scriptName: String, target: SiteTarget): String {
         val code = scriptLoader.loadScriptCode(scriptName)
             ?: return """{"error":"Script désactivé ou introuvable"}"""
-        val raw = webViewFactory.evaluateJs(target, code)
-        repository.log(LogLevel.JS, scriptName, "Exécution manuelle terminée", raw.take(300))
-        return raw
+        return webViewFactory.evaluateJs(target, code)
     }
 
     private suspend fun interruptibleDelaySeconds(seconds: Int) {
@@ -479,19 +465,29 @@ class AutoTaskEngine(
         updateSnapshot { it.copy(cooldownRemainingSeconds = 0) }
     }
 
-    private fun modeFlags(mode: TaskMode): Pair<Boolean, Boolean> = when (mode) {
-        TaskMode.FOLLOWS_ONLY -> true to false
-        TaskMode.LIKES_ONLY -> false to true
-        TaskMode.FOLLOWS_THEN_LIKES -> true to true
+    private data class ModeFlags(
+        val allowFollow: Boolean,
+        val allowLike: Boolean,
+        val allowInstagram: Boolean,
+        val allowTikTok: Boolean
+    )
+
+    private fun resolveModeFlags(mode: TaskMode): ModeFlags = when (mode) {
+        TaskMode.AUTO_IG_THEN_TIKTOK -> ModeFlags(allowFollow = true, allowLike = true, allowInstagram = true, allowTikTok = true)
+        TaskMode.INSTAGRAM_ONLY -> ModeFlags(allowFollow = true, allowLike = true, allowInstagram = true, allowTikTok = false)
+        TaskMode.TIKTOK_ONLY -> ModeFlags(allowFollow = true, allowLike = true, allowInstagram = false, allowTikTok = true)
+        TaskMode.FOLLOWS_ONLY -> ModeFlags(allowFollow = true, allowLike = false, allowInstagram = true, allowTikTok = true)
+        TaskMode.LIKES_ONLY -> ModeFlags(allowFollow = false, allowLike = true, allowInstagram = true, allowTikTok = true)
     }
 
     private suspend fun runWhoAmI(): WhoAmIResult {
         val j = execScriptJson(SiteTarget.INSTAGRAM, "ig_whoami.js")
-        return WhoAmIResult(
-            r = j.optString("r", "none"),
-            username = j.optString("u", ""),
-            loginRequired = j.optBoolean("login", false)
-        )
+        return WhoAmIResult(j.optString("r", "none"), j.optString("u", ""), j.optBoolean("login", false))
+    }
+
+    private suspend fun runTikTokWhoAmI(): WhoAmIResult {
+        val j = execScriptJson(SiteTarget.TIKTOK, "tiktok_whoami.js")
+        return WhoAmIResult(j.optString("r", "none"), j.optString("username", ""), j.optBoolean("loginRequired", false))
     }
 
     private suspend fun runStats(): StatsSnapshot {
@@ -513,14 +509,18 @@ class AutoTaskEngine(
     private suspend fun runSelect(
         allowFollow: Boolean,
         allowLike: Boolean,
+        allowIg: Boolean,
+        allowTt: Boolean,
         skipContinue: Boolean,
         waitInProgress: Boolean
     ): SelectResult {
         val preamble = "window.__pbAllowFollow = $allowFollow; window.__pbAllowLike = $allowLike; " +
+            "window.__pbAllowIg = $allowIg; window.__pbAllowTt = $allowTt; " +
             "window.__pbSkipContinue = $skipContinue; window.__pbWaitInProgress = $waitInProgress; "
         val j = execScriptJson(SiteTarget.PR_SOCIAL, "auto_select.js", preamble)
         return SelectResult(
             r = j.optString("r", "none"),
+            platform = j.optString("p", "instagram"),
             kind = j.optString("k", "follow"),
             key = j.optString("key", ""),
             label = j.optString("t", ""),
@@ -531,13 +531,12 @@ class AutoTaskEngine(
             msg = j.optString("msg", "")
         )
     }
-
     private suspend fun runPanel(allowFollow: Boolean, allowLike: Boolean, forceCancel: Boolean): PanelResult {
-        val preamble = "window.__pbAllowFollow = $allowFollow; window.__pbAllowLike = $allowLike; " +
-            "window.__pbForceCancel = $forceCancel; "
+        val preamble = "window.__pbAllowFollow = $allowFollow; window.__pbAllowLike = $allowLike; window.__pbForceCancel = $forceCancel; "
         val j = execScriptJson(SiteTarget.PR_SOCIAL, "auto_panel.js", preamble)
         return PanelResult(
             r = j.optString("r", "none"),
+            platform = j.optString("p", "instagram"),
             kind = j.optString("k", "follow"),
             hasStart = j.optBoolean("start", false),
             hasCheck = j.optBoolean("check", false),
@@ -555,28 +554,17 @@ class AutoTaskEngine(
     private suspend fun runLink(allowFollow: Boolean, allowLike: Boolean): LinkResult {
         val preamble = "window.__pbAllowFollow = $allowFollow; window.__pbAllowLike = $allowLike; "
         val j = execScriptJson(SiteTarget.PR_SOCIAL, "auto_link.js", preamble)
-        return LinkResult(
-            r = j.optString("r", "none"),
-            url = j.optString("u", ""),
-            msg = j.optString("msg", "")
-        )
+        return LinkResult(r = j.optString("r", "none"), url = j.optString("u", ""), msg = j.optString("msg", ""))
     }
 
     private suspend fun runIgFollow(): IgFollowResult {
         val j = execScriptJson(SiteTarget.INSTAGRAM, "auto_ig_follow.js")
-        return IgFollowResult(
-            r = j.optString("r", "notfound"),
-            rateLimited = j.optBoolean("rate", false),
-            msg = j.optString("msg", "")
-        )
+        return IgFollowResult(r = j.optString("r", "notfound"), rateLimited = j.optBoolean("rate", false), msg = j.optString("msg", ""))
     }
 
     private suspend fun runIgFollowState(): IgStateResult {
         val j = execScriptJson(SiteTarget.INSTAGRAM, "auto_ig_state.js")
-        return IgStateResult(
-            r = j.optString("r", "unknown"),
-            rateLimited = j.optBoolean("rate", false)
-        )
+        return IgStateResult(r = j.optString("r", "unknown"), rateLimited = j.optBoolean("rate", false))
     }
 
     private suspend fun runIgLike(locateOnly: Boolean): IgLikeResult {
@@ -595,10 +583,38 @@ class AutoTaskEngine(
 
     private suspend fun runIgLikeState(): IgStateResult {
         val j = execScriptJson(SiteTarget.INSTAGRAM, "ig_like_state.js")
-        return IgStateResult(
-            r = j.optString("r", "unknown"),
-            rateLimited = j.optBoolean("rate", false)
+        return IgStateResult(r = j.optString("r", "unknown"), rateLimited = j.optBoolean("rate", false))
+    }
+
+    private suspend fun runTikTokFollow(): IgFollowResult {
+        val j = execScriptJson(SiteTarget.TIKTOK, "auto_tiktok_follow.js")
+        return IgFollowResult(
+            r = j.optString("r", "notfound"),
+            rateLimited = j.optBoolean("rateLimited", false),
+            cx = if (j.has("cx")) j.optDouble("cx").toFloat() else null,
+            cy = if (j.has("cy")) j.optDouble("cy").toFloat() else null,
+            vw = if (j.has("vw")) j.optDouble("vw").toFloat() else null,
+            vh = if (j.has("vh")) j.optDouble("vh").toFloat() else null,
+            msg = j.optString("msg", "")
         )
+    }
+
+    private suspend fun runTikTokLike(): IgLikeResult {
+        val j = execScriptJson(SiteTarget.TIKTOK, "auto_tiktok_like.js")
+        return IgLikeResult(
+            r = j.optString("r", "notfound"),
+            rateLimited = j.optBoolean("rateLimited", false),
+            cx = if (j.has("cx")) j.optDouble("cx").toFloat() else null,
+            cy = if (j.has("cy")) j.optDouble("cy").toFloat() else null,
+            vw = if (j.has("vw")) j.optDouble("vw").toFloat() else null,
+            vh = if (j.has("vh")) j.optDouble("vh").toFloat() else null,
+            msg = j.optString("msg", "")
+        )
+    }
+
+    private suspend fun runTikTokState(): IgStateResult {
+        val j = execScriptJson(SiteTarget.TIKTOK, "auto_tiktok_state.js")
+        return IgStateResult(r = j.optString("r", "unknown"), rateLimited = j.optBoolean("rateLimited", false))
     }
 
     private suspend fun runVerify(mode: String, forceCancel: Boolean): VerifyResult {
@@ -638,11 +654,7 @@ class AutoTaskEngine(
         webViewFactory.evaluateJs(target, code)
     }
 
-    private suspend fun execScriptJson(
-        target: SiteTarget,
-        scriptName: String,
-        preamble: String = ""
-    ): JSONObject {
+    private suspend fun execScriptJson(target: SiteTarget, scriptName: String, preamble: String = ""): JSONObject {
         val code = scriptLoader.loadScriptCode(scriptName) ?: return JSONObject()
         val raw = webViewFactory.evaluateJs(target, "$preamble\n$code")
         return scriptLoader.decodeJsonResult(raw)
@@ -652,7 +664,5 @@ class AutoTaskEngine(
         _snapshot.value = reducer(_snapshot.value)
     }
 
-    private fun randomJitter(minMs: Long, maxMs: Long): Long {
-        return Random.nextLong(minMs, maxMs + 1L)
-    }
+    private fun randomJitter(minMs: Long, maxMs: Long): Long = Random.nextLong(minMs, maxMs + 1L)
 }
